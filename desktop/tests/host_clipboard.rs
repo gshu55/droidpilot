@@ -32,8 +32,21 @@ fn main() {
     {
         check_text(platform.as_ref());
         let (_temp, path, _owner) = external_file();
-        assert!(platform.read_from_clipboard().unwrap().entries().iter().any(|entry|
-            matches!(entry, gpui::ClipboardEntry::ExternalPaths(paths) if paths.paths() == [path.clone()])));
+        let clipboard = platform.read_from_clipboard().expect("native clipboard");
+        let paths = clipboard
+            .entries()
+            .iter()
+            .find_map(|entry| match entry {
+                gpui::ClipboardEntry::ExternalPaths(files) => Some(files.paths()),
+                _ => None,
+            })
+            .expect("file list on the native clipboard");
+        assert_eq!(paths.len(), 1);
+        // The OS can expand short Windows names or resolve macOS temporary-directory symlinks.
+        assert_eq!(
+            paths[0].canonicalize().unwrap(),
+            path.canonicalize().unwrap()
+        );
     }
     #[cfg(target_os = "linux")]
     gpui::Application::with_platform(platform.clone()).run(move |cx| {
