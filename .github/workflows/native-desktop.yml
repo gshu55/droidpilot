@@ -96,9 +96,13 @@ jobs:
           cmp target/release/droidpilot-desktop /usr/bin/droidpilot-desktop
           xvfb-run -a sh desktop/tests/installed-linux.sh
       - if: runner.os == 'macOS'
+        shell: bash
         run: |
-          DROIDPILOT_TEST_PACKAGE="$(ls target/packages/*.app.zip)" cargo test --locked -p droidpilot-desktop --features window-tests --bin droidpilot-desktop updater::install::tests::install_packaged_update -- --ignored --exact
-          ditto -x -k target/packages/*.app.zip "$RUNNER_TEMP/native-check"
+          packages=("$GITHUB_WORKSPACE"/target/packages/*.app.zip)
+          test "${#packages[@]}" -eq 1
+          test -f "${packages[0]}"
+          DROIDPILOT_TEST_PACKAGE="${packages[0]}" cargo test --locked -p droidpilot-desktop --features window-tests --bin droidpilot-desktop updater::install::tests::install_packaged_update -- --ignored --exact
+          ditto -x -k "${packages[0]}" "$RUNNER_TEMP/native-check"
           app="$RUNNER_TEMP/native-check/DroidPilot.app"
           lipo "$app/Contents/MacOS/droidpilot-desktop" -verify_arch "$(uname -m)"
           codesign --verify --strict "$app"
