@@ -5,14 +5,12 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "../i18n";
 import { useAppUpdate } from "../composables/useAppUpdate";
-import { useConfirmation } from "../composables/useConfirmation";
 import { useAdbStore } from "../stores/adb";
 
 const { t, language } = useI18n();
-const { state, busy, percent, check, install } = useAppUpdate();
+const { state, busy, percent, checkAndInstall } = useAppUpdate();
 const appVersion = ref(__APP_VERSION__);
 const tauriVersion = ref("");
-const confirm = useConfirmation();
 const adbStore = useAdbStore();
 const desktop = isTauri();
 const repository = "https://github.com/gshu55/droidpilot";
@@ -22,22 +20,18 @@ const progressLabel = computed(() => {
   return state.total ? `${downloaded} / ${(state.total / 1024 / 1024).toFixed(1)} MB` : `${downloaded} MB`;
 });
 const errorMessage = computed(() => t(`about.updateError.${["check", "timeout", "download", "signature", "install", "busy", "missing"].includes(state.errorCode) ? state.errorCode : "unknown"}`));
-const statusTitle = computed(() => state.update && ["available", "error"].includes(state.phase)
-  ? t("about.newVersion", { version: state.update.version }) : t(`about.phase.${state.phase}`));
+const buttonLabel = computed(() => busy.value ? t(`about.phase.${state.phase}`) : t("about.checkUpdate"));
 
 async function visit(path = "") {
   try { await openUrl(`${repository}${path}`); }
   catch { adbStore.setNotice("error", t("about.linkError")); }
 }
 
-async function confirmInstall() {
-  const update = state.update;
-  if (!update) return;
-  const valid = () => !busy.value && state.update === update;
-  if (await confirm({
-    title: t("about.installTitle"), detail: t("about.installPrompt"),
-    confirmLabel: t("about.downloadInstall"), cancelLabel: t("about.later"),
-  }, valid) && valid()) await install();
+async function updateApp() {
+  if (busy.value) return;
+  await checkAndInstall();
+  if (state.phase === "error") adbStore.setNotice("error", errorMessage.value);
+  if (state.phase === "current") adbStore.setNotice("success", t("about.phase.current"));
 }
 
 onMounted(async () => {
@@ -62,15 +56,13 @@ onMounted(async () => {
 
     <article class="update-panel" :class="{ 'has-update': state.update, 'has-error': state.phase === 'error' }" :aria-busy="busy">
       <div class="update-top">
-        <div><span class="section-kicker">{{ t("about.softwareUpdate") }}</span>
-          <h2 aria-live="polite">{{ statusTitle }}</h2>
-          <p class="update-description">{{ t('about.updateSource') }}</p>
+        <div><h2>{{ t("about.softwareUpdate") }}</h2>
+          <p class="update-description">{{ t('about.autoInstall') }}</p>
         </div>
         <div class="update-actions">
-          <button v-if="state.update" type="button" class="primary-action" :disabled="busy" @click="confirmInstall">{{ t(state.phase === 'error' ? 'about.retryInstall' : 'about.downloadInstall') }}</button>
-          <button type="button" :class="state.update ? 'secondary-action' : 'primary-action'" :disabled="!desktop || busy" @click="check">
+          <button type="button" class="primary-action" :disabled="!desktop || busy" aria-live="polite" @click="updateApp">
             <svg v-if="state.phase === 'checking'" class="spinner" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg>
-            {{ t(state.phase === 'checking' ? 'about.checking' : 'about.checkUpdate') }}
+            {{ buttonLabel }}
           </button>
         </div>
       </div>
@@ -78,16 +70,11 @@ onMounted(async () => {
         <progress :value="percent ?? undefined" max="100" :aria-label="t('about.downloadProgress')" />
         <div class="progress-meta"><span>{{ progressLabel }}<template v-if="state.attempt > 1"> · {{ t('about.retryAttempt', { attempt: state.attempt }) }}</template></span><span>{{ percent === null ? t('about.connecting') : `${percent}%` }}</span></div>
       </div>
-      <div v-if="state.phase === 'error'" class="update-error" role="alert">
-        <p>{{ errorMessage }}</p>
-        <details><summary>{{ t('about.errorDetails') }}</summary><pre>{{ state.errorDetail }}</pre></details>
-      </div>
       <div v-if="state.update?.notes" class="release-notes"><h3>{{ t('about.releaseNotes') }}</h3><pre>{{ state.update.notes }}</pre></div>
       <footer class="update-footer">
         <span v-if="!desktop">{{ t('about.desktopOnly') }}</span>
         <span v-else-if="checkedTime">{{ t('about.lastChecked', { time: checkedTime }) }}</span>
-        <span v-else>{{ t('about.manualCheck') }}</span>
-        <button type="button" class="text-action" @click="visit('/releases')">{{ t('about.allReleases') }} <span aria-hidden="true">↗</span></button>
+        <span v-else>{{ t('about.updateSource') }}</span>
       </footer>
     </article>
 

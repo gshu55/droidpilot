@@ -263,6 +263,7 @@ pub enum Icon {
     Check,
     Close,
     Computer,
+    Info,
 }
 
 macro_rules! glyph {
@@ -299,6 +300,7 @@ pub fn icon(kind: Icon, size: f32, color: u32) -> Svg {
         ),
         Icon::Expand => glyph!(r#"<path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/>"#),
         Icon::Pin => glyph!(r#"<path d="m15 3 6 6-3 1-4 5-1 3-7-7 3-1 5-4zM9.5 14.5 3 21"/>"#),
+        Icon::Info => glyph!(r#"<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.2"/>"#),
         Icon::Tray => {
             glyph!(r#"<path d="M12 3v10m-4-4 4 4 4-4M3 14l3-5m15 5-3-5M3 14h5l2 3h4l2-3h5v6H3z"/>"#)
         }

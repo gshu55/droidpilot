@@ -44,6 +44,9 @@ jobs:
         run: cargo test --workspace --locked --features droidpilot-desktop/window-tests
       - if: runner.os == 'Windows'
         run: cargo test --locked -p droidpilot-desktop --features window-tests embedded_terminal_has_no_visible_console -- --ignored --test-threads=1
+      - if: runner.os == 'Windows'
+        name: Replace a running portable executable, restart it and verify rollback
+        run: cargo test --locked -p droidpilot-desktop --features window-tests --bin droidpilot-desktop updater::install::tests::install_packaged_update -- --ignored --exact
       - if: runner.os != 'Linux'
         env:
           DROIDPILOT_TEST_HOST_CLIPBOARD: '1'
@@ -87,11 +90,14 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           test "$(dpkg-deb -f target/packages/*.deb Architecture)" = "$(dpkg --print-architecture)"
-          sudo apt-get install -y ./target/packages/*.deb
+          test_bin=$(cargo test --locked -p droidpilot-desktop --features window-tests --bin droidpilot-desktop --no-run --message-format=json | jq -r 'select(.reason == "compiler-artifact" and .target.name == "droidpilot-desktop" and .profile.test and .executable != null) | .executable')
+          test -x "$test_bin"
+          sudo env DROIDPILOT_TEST_PACKAGE="$(realpath target/packages/*.deb)" "$test_bin" --ignored --exact updater::install::tests::install_packaged_update
           cmp target/release/droidpilot-desktop /usr/bin/droidpilot-desktop
           xvfb-run -a sh desktop/tests/installed-linux.sh
       - if: runner.os == 'macOS'
         run: |
+          DROIDPILOT_TEST_PACKAGE="$(ls target/packages/*.app.zip)" cargo test --locked -p droidpilot-desktop --features window-tests --bin droidpilot-desktop updater::install::tests::install_packaged_update -- --ignored --exact
           ditto -x -k target/packages/*.app.zip "$RUNNER_TEMP/native-check"
           app="$RUNNER_TEMP/native-check/DroidPilot.app"
           lipo "$app/Contents/MacOS/droidpilot-desktop" -verify_arch "$(uname -m)"

@@ -1,11 +1,12 @@
 [package]
 name = "droidpilot-desktop"
-version = "2.0.1"
+version = "2.0.2"
 edition = "2024"
 publish = false
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
 async-channel = "2.5"
 alacritty_terminal = { version = "0.26", default-features = false }
@@ -17,16 +18,21 @@ gpui-base = "=0.10.0"
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["x11", "wayland"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 mp4 = "0.14"
+minisign-verify = "0.2.5"
 openh264 = "0.9"
 portable-pty = "0.9"
 raw-window-handle = { version = "0.6", features = ["std"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots", "system-proxy"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 tempfile = "3"
 yuv = "0.8"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
+self-replace = "1"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Graphics_Dwm", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.25.1", default-features = false }
@@ -36,7 +42,7 @@ ksni = { version = "0.3.8", default-features = false, features = ["async-io"] }
 x11rb = "0.13"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["runtime_shaders"] }

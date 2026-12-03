@@ -74,7 +74,7 @@ Package: droidpilot
 Version: $version
 Architecture: $arch
 Maintainer: DroidPilot contributors
-Depends: $deps, libvulkan1, libwayland-client0, libfontconfig1
+Depends: $deps, libvulkan1, libwayland-client0, libfontconfig1, pkexec
 Recommends: xdg-desktop-portal, fonts-noto-cjk, android-sdk-platform-tools-common
 Description: Android device manager, screen mirror and integrated ADB terminal
 EOF

@@ -15,6 +15,7 @@ mod style;
 mod terminal;
 mod transfers;
 mod tray;
+mod updater;
 mod window_pin;
 mod workspace;
 
@@ -31,6 +32,7 @@ struct Desktop {
     manager: Option<WindowHandle<Manager>>,
     hidden_manager: Option<(Entity<Manager>, WindowBounds, Option<DisplayId>)>,
     tray: tray::Tray,
+    updater: Entity<updater::Updater>,
     script_library: Entity<mirror::ScriptLibrary>,
     devices: HashMap<String, WindowHandle<Mirror>>,
     tools: HashMap<String, WindowHandle<DeviceTools>>,
@@ -74,6 +76,13 @@ fn main() {
 fn initialize(cx: &mut App, running: Rc<RefCell<Streams>>) {
     initialize_at(cx, running, Preferences::file());
     show_manager(cx).expect("无法打开发现设备窗口");
+    if std::env::args_os()
+        .skip(1)
+        .any(|a| a == updater::RESTART_ARG)
+    {
+        let toasts = cx.global::<Desktop>().updater.read(cx).toasts.clone();
+        toasts.show(format!("已更新至 v{}", updater::VERSION), cx);
+    }
 }
 
 fn initialize_at(
@@ -91,10 +100,12 @@ fn initialize_at(
     palette.apply_input_colors(cx);
     let directory_updates = cx.new(|_| transfers::DirectoryUpdates);
     let script_library = cx.new(|_| mirror::ScriptLibrary::default());
+    let updater = cx.new(|cx| updater::Updater::new(cx));
     cx.set_global(Desktop {
         manager: None,
         hidden_manager: None,
         tray: Default::default(),
+        updater,
         script_library,
         devices: HashMap::new(),
         tools: HashMap::new(),

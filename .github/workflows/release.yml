@@ -93,6 +93,12 @@ jobs:
             pnpm tauri signer sign "$pkg"
             node .github/scripts/release-assets.mjs stage "$tag" darwin-aarch64 "$pkg"
           fi
+      - name: Upgrade the previous Windows installation and check automatic restart
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./.github/scripts/test-windows-update.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: updates-${{ matrix.platform }}
@@ -122,8 +128,23 @@ jobs:
         with:
           name: DroidPilot-macOS-ARM64
           path: release-assets
-      - name: Generate updater manifest and checksums for verified assets
+      - name: Generate updater manifest for verified assets
         run: node .github/scripts/release-assets.mjs merge "$RELEASE_TAG"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Sign the native update manifest for all platforms
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm tauri signer sign release-assets/latest.json
+      - name: Verify manifest signature and generate checksums
+        run: node .github/scripts/release-assets.mjs checksums "$RELEASE_TAG"
       - name: Publish verified assets
         env:
           GH_TOKEN: ${{ github.token }}

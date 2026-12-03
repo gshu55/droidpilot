@@ -13,6 +13,7 @@ enum Page {
     Devices,
     Terminal,
     Settings,
+    About,
 }
 
 pub struct Manager {
@@ -82,10 +83,12 @@ impl Manager {
             Page::Devices => ("main-manager", "设备管理", Icon::Devices),
             Page::Terminal => ("main-terminal", "终端", Icon::Terminal),
             Page::Settings => ("main-settings", "设置", Icon::Settings),
+            Page::About => ("main-about", "关于", Icon::Info),
         };
         let fg = if active { theme.accent } else { theme.muted };
         div()
             .id(id)
+            .debug_selector(move || id.to_owned())
             .flex()
             .items_center()
             .gap(px(6.))
@@ -103,7 +106,7 @@ impl Manager {
             .on_click(cx.listener(move |v, _, w, cx| match page {
                 Page::Terminal => v.open_terminal(v.target.clone(), w, cx),
                 Page::Settings => v.open_settings(w, cx),
-                Page::Devices => {
+                Page::Devices | Page::About => {
                     v.page = page;
                     v.choosing_target = false;
                     cx.notify();
@@ -112,6 +115,13 @@ impl Manager {
     }
 
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let updater = cx.global::<Desktop>().updater.clone();
+        cx.observe(&updater, |v: &mut Self, _, cx| {
+            if v.page == Page::About {
+                cx.notify();
+            }
+        })
+        .detach();
         let mut manager = Self {
             devices: Vec::new(),
             device_scroll: Default::default(),
@@ -123,7 +133,7 @@ impl Manager {
             choosing_target: false,
             target: None,
             terminals: HashMap::new(),
-            toasts: Toasts::new(cx),
+            toasts: updater.read(cx).toasts.clone(),
         };
         manager.scan(cx);
         cx.spawn(async move |view, cx| {
@@ -447,13 +457,14 @@ impl Manager {
                                     .justify_center()
                                     .child(icon(Icon::Phone, 21., theme.on_primary)),
                             )
-                            .child(
-                                div()
-                                    .text_color(rgb(theme.ink))
-                                    .text_size(px(18.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("DroidPilot"),
-                            ),
+                            .when(!compact, |brand| {
+                                brand.child(
+                                    div()
+                                        .text_size(px(18.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("DroidPilot"),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -462,7 +473,8 @@ impl Manager {
                             .gap(px(3.))
                             .child(self.navigation(Page::Devices, cx))
                             .child(self.navigation(Page::Terminal, cx))
-                            .child(self.navigation(Page::Settings, cx)),
+                            .child(self.navigation(Page::Settings, cx))
+                            .child(self.navigation(Page::About, cx)),
                     )
                     .child(
                         div()
@@ -495,6 +507,9 @@ impl Manager {
                             ),
                     ),
             );
+        if self.page == Page::About {
+            return root.child(self.about(cx));
+        }
         if self.page == Page::Settings {
             return root.child(
                 div()
@@ -722,6 +737,85 @@ impl Manager {
     }
 }
 
+impl Manager {
+    fn about(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = Palette::get(cx);
+        let updater = cx.global::<Desktop>().updater.clone();
+        let phase = updater.read(cx).phase;
+        let busy = phase != crate::updater::Phase::Idle;
+        div()
+            .id("about-page")
+            .size_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(px(24.))
+            .child(
+                div()
+                    .max_w(px(650.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .text_size(px(25.))
+                            .font_weight(FontWeight::BOLD)
+                            .child("关于 DroidPilot"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(rgb(theme.muted))
+                            .child("Android 设备管理、投屏控制与文件传输。"),
+                    )
+                    .child(
+                        div()
+                            .rounded(px(CONTROL_RADIUS))
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .bg(rgb(theme.surface))
+                            .p(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .text_size(px(16.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(format!(
+                                                "当前版本 v{}",
+                                                crate::updater::VERSION
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(rgb(theme.muted))
+                                            .child("检查到新版本后将自动下载、安装并重启。"),
+                                    ),
+                            )
+                            .child(
+                                button(theme, "app-update", phase.label(), Icon::Refresh, true)
+                                    .debug_selector(|| "app-update".into())
+                                    .when(busy, |b| b.opacity(0.65).cursor_default())
+                                    .when(!busy, |b| {
+                                        b.on_click(move |_, _, cx| {
+                                            updater.update(cx, |v, cx| v.start(cx));
+                                        })
+                                    }),
+                            ),
+                    ),
+            )
+    }
+}
+
 impl Render for Manager {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.content(w.viewport_size().width < px(700.), cx)
@@ -734,6 +828,42 @@ impl Render for Manager {
 mod tests {
     use super::{AdbDevice, Manager};
     use gpui::{ScrollDelta, ScrollEvent, ScrollStrategy, TestAppContext, point, px};
+
+    #[gpui::test]
+    fn about_reuses_the_same_update_button_during_a_download(cx: &mut TestAppContext) {
+        use crate::{Desktop, updater::Phase};
+        use gpui::Modifiers;
+        let temp = tempfile::tempdir().unwrap();
+        cx.update(|app| {
+            crate::initialize_at(app, Default::default(), temp.path().join("prefs.json"))
+        });
+        let (manager, ui) = cx.add_window_view(|_, cx| Manager::new(cx));
+        let click = |ui: &mut gpui::VisualTestContext, id| {
+            ui.update(|w, app| w.draw(app).clear(app));
+            let bounds = ui.debug_bounds(id).expect(id);
+            ui.simulate_click(bounds.center(), Modifiers::default());
+            ui.run_until_parked();
+        };
+        click(ui, "main-about");
+        ui.update(|w, app| {
+            w.draw(app).clear(app);
+            let updater = app.global::<Desktop>().updater.clone();
+            updater.update(app, |v, cx| {
+                v.phase = Phase::Downloading(33);
+                cx.notify();
+            });
+        });
+        click(ui, "app-update");
+        click(ui, "main-manager");
+        click(ui, "main-about");
+        manager.read_with(ui, |v, app| {
+            assert!(v.page == super::Page::About);
+            assert_eq!(
+                app.global::<Desktop>().updater.read(app).phase,
+                Phase::Downloading(33)
+            );
+        });
+    }
 
     #[gpui::test]
     fn large_device_list_scrolls_and_keeps_its_offset(cx: &mut TestAppContext) {

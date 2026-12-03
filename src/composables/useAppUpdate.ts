@@ -52,5 +52,10 @@ async function install() {
 }
 
 export function useAppUpdate() {
-  return { state: readonly(state), busy, percent, check, install };
+  async function checkAndInstall() {
+    if (busy.value) return;
+    await check();
+    if (state.phase === "available") await install();
+  }
+  return { state: readonly(state), busy, percent, check, install, checkAndInstall };
 }

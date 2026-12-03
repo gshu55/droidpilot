@@ -242,14 +242,10 @@ async function exercise(entry, host) {
   await sleep(4300);
   check(!element('.toast'), 'Toast did not dismiss automatically');
   await click('.root-settings-action-btn'); await click('.settings-tab:last-child');
+  check(document.querySelectorAll('.update-panel button').length === 1, 'Expected exactly one update button');
   await click('.update-actions .primary-action');
-  await wait(() => element('.update-actions .secondary-action'), 'Update check did not complete');
-  await click('.update-actions .primary-action');
-  check(dialog()?.textContent.includes('下载并安装'), 'Update did not use the shared confirmation');
-  await click('.btn-ghost', dialog());
-  check(!last('app_update_install'), 'Cancelled update called the installer');
-  await click('.update-actions .primary-action'); await click('.btn-primary', dialog());
-  check(last('app_update_install'), 'Confirmed update did not call the mocked installer');
+  await wait(() => last('app_update_install'), 'One click did not automatically start the installer');
+  check(!dialog() && calls.filter(c => c.command === 'app_update_install').length === 1, 'Update flow repeated the installation');
 }
 
 const candidates = [process.env.CHROME_BIN, 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium', '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
