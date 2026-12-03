@@ -7,20 +7,20 @@ import { useI18n } from "../i18n";
 import { useAppUpdate } from "../composables/useAppUpdate";
 import { useAdbStore } from "../stores/adb";
 
-const { t, language } = useI18n();
+const { t } = useI18n();
 const { state, busy, percent, checkAndInstall } = useAppUpdate();
 const appVersion = ref(__APP_VERSION__);
 const tauriVersion = ref("");
 const adbStore = useAdbStore();
 const desktop = isTauri();
 const repository = "https://github.com/gshu55/droidpilot";
-const checkedTime = computed(() => state.checkedAt?.toLocaleString(language.value, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }));
-const progressLabel = computed(() => {
-  const downloaded = (state.downloaded / 1024 / 1024).toFixed(1);
-  return state.total ? `${downloaded} / ${(state.total / 1024 / 1024).toFixed(1)} MB` : `${downloaded} MB`;
-});
 const errorMessage = computed(() => t(`about.updateError.${["check", "timeout", "download", "signature", "install", "busy", "missing"].includes(state.errorCode) ? state.errorCode : "unknown"}`));
-const buttonLabel = computed(() => busy.value ? t(`about.phase.${state.phase}`) : t("about.checkUpdate"));
+const buttonLabel = computed(() => {
+  if (state.phase === "downloading" && percent.value !== null) {
+    return t("about.downloadPercent", { percent: percent.value });
+  }
+  return busy.value ? t(`about.phase.${state.phase}`) : t("about.checkUpdate");
+});
 
 async function visit(path = "") {
   try { await openUrl(`${repository}${path}`); }
@@ -56,26 +56,13 @@ onMounted(async () => {
 
     <article class="update-panel" :class="{ 'has-update': state.update, 'has-error': state.phase === 'error' }" :aria-busy="busy">
       <div class="update-top">
-        <div><h2>{{ t("about.softwareUpdate") }}</h2>
-          <p class="update-description">{{ t('about.autoInstall') }}</p>
-        </div>
-        <div class="update-actions">
-          <button type="button" class="primary-action" :disabled="!desktop || busy" aria-live="polite" @click="updateApp">
-            <svg v-if="state.phase === 'checking'" class="spinner" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg>
-            {{ buttonLabel }}
-          </button>
-        </div>
+        <h2>{{ t("about.softwareUpdate") }}</h2>
+        <button type="button" class="primary-action" :disabled="!desktop || busy" aria-live="polite" @click="updateApp">
+          <svg v-if="state.phase === 'checking'" class="spinner" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg>
+          {{ buttonLabel }}
+        </button>
       </div>
-      <div v-if="state.phase === 'downloading' || state.phase === 'installing'" class="download-progress" aria-live="polite">
-        <progress :value="percent ?? undefined" max="100" :aria-label="t('about.downloadProgress')" />
-        <div class="progress-meta"><span>{{ progressLabel }}<template v-if="state.attempt > 1"> · {{ t('about.retryAttempt', { attempt: state.attempt }) }}</template></span><span>{{ percent === null ? t('about.connecting') : `${percent}%` }}</span></div>
-      </div>
-      <div v-if="state.update?.notes" class="release-notes"><h3>{{ t('about.releaseNotes') }}</h3><pre>{{ state.update.notes }}</pre></div>
-      <footer class="update-footer">
-        <span v-if="!desktop">{{ t('about.desktopOnly') }}</span>
-        <span v-else-if="checkedTime">{{ t('about.lastChecked', { time: checkedTime }) }}</span>
-        <span v-else>{{ t('about.updateSource') }}</span>
-      </footer>
+      <p v-if="!desktop" class="desktop-only">{{ t('about.desktopOnly') }}</p>
     </article>
 
     <nav class="project-links" :aria-label="t('about.projectLinks')">
@@ -92,7 +79,7 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.about-page { width: 100%; max-width: 860px; margin: 0 auto; color: var(--text-main); }
+.about-page { box-sizing: border-box; width: 100%; min-width: 0; color: var(--text-main); }
 .product-header { display: flex; align-items: center; gap: 16px; padding: 12px 0 24px; }
 .product-mark { display: grid; place-items: center; width: 60px; height: 60px; flex: 0 0 auto; border-radius: 16px; background: var(--primary-soft); color: var(--primary); border: 1px solid var(--primary-border); }
 .product-mark svg { width: 38px; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
@@ -104,30 +91,15 @@ onMounted(async () => {
 .update-panel { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--surface-solid); }
 .update-panel.has-update { border-color: var(--primary-border); }
 .update-panel.has-error { border-color: var(--danger-border); }
-.update-top { padding: 20px; display: flex; justify-content: space-between; gap: 20px; align-items: center; }
-.section-kicker { font-size: 11px; color: var(--text-sub); letter-spacing: .06em; }
-.update-top h2 { margin: 7px 0; font-size: 17px; line-height: 1.4; font-weight: 600; }
-.update-description { margin: 0; color: var(--text-sub); font-size: 12px; line-height: 1.6; }
-.update-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; flex-wrap: wrap; }
+.update-top { padding: 16px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: center; }
+.update-top h2 { margin: 0; font-size: 17px; line-height: 1.4; font-weight: 600; }
+.desktop-only { margin: 0; padding: 0 16px 12px; font-size: 12px; color: var(--text-sub); }
 button { font-family: inherit; cursor: pointer; }
-.primary-action, .secondary-action { min-height: 36px; padding: 8px 13px; font-size: 12px; font-weight: 600; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.primary-action { min-height: 36px; padding: 8px 13px; font-size: 12px; font-weight: 600; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .primary-action { background: var(--primary); color: var(--primary-contrast); border: 1px solid var(--primary); }
 .primary-action:hover:not(:disabled) { background: var(--primary-hover); }
-.secondary-action { background: var(--surface-solid); color: var(--text-main); border: 1px solid var(--border); }
 button:disabled { opacity: .55; cursor: not-allowed; }
 button:focus-visible, summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
-.update-footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 11px 20px; border-top: 1px solid var(--border); background: var(--surface-alt); font-size: 11px; color: var(--text-sub); }
-.text-action { border: 0; background: transparent; color: var(--primary); padding: 3px 0; white-space: nowrap; font-size: 12px; }
-.text-action:hover { text-decoration: underline; }
-.download-progress { padding: 0 20px 16px; }
-progress { width: 100%; height: 7px; accent-color: var(--primary); border-radius: 8px; }
-.progress-meta { display: flex; justify-content: space-between; color: var(--text-sub); font-size: 11px; margin-top: 6px; font-variant-numeric: tabular-nums; }
-.release-notes { padding: 16px 20px; border-top: 1px solid var(--border); }
-.release-notes h3 { margin: 0 0 8px; font-size: 12px; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 12px; line-height: 1.7; margin: 8px 0 0; max-height: 220px; overflow: auto; color: var(--text-sub); }
-.update-error { margin: 0 20px 16px; padding: 12px; border-radius: 7px; background: var(--danger-soft); color: var(--danger-text); font-size: 12px; }
-.update-error p { margin: 0 0 8px; line-height: 1.6; }
-.update-error summary { cursor: pointer; font-size: 11px; }
 .project-links { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 16px 0 20px; }
 .project-links button { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-main); background: transparent; font-size: 12px; }
 .project-links button:hover { background: var(--surface-alt); border-color: var(--primary-border); }
@@ -140,5 +112,5 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 
 .spinner { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
-@media (max-width: 650px) { .update-top { flex-direction: column; align-items: stretch; padding: 16px; gap: 14px; } .update-actions { align-self: flex-start; } .update-footer { padding: 10px 16px; flex-wrap: wrap; } .product-title h1 { font-size: 22px; } }
+@media (max-width: 650px) { .product-title h1 { font-size: 22px; } }
 </style>

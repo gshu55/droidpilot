@@ -240,6 +240,7 @@ fn show_manager(cx: &mut App) -> gpui::Result<()> {
     }
     let handle = cx.open_window(options, |w, cx| {
         style::watch_appearance(w, cx);
+        w.on_window_should_close(cx, tray::on_manager_close);
         if let Some((manager, _, _)) = hidden {
             manager.update(cx, |m, cx| m.restored(w, cx));
             manager

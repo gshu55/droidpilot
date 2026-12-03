@@ -40,10 +40,6 @@ impl Manager {
         self.scan(cx);
     }
 
-    pub(crate) fn tray_error(&self, err: anyhow::Error, cx: &mut App) {
-        self.toasts.show(format!("系统托盘不可用 · {err}"), cx);
-    }
-
     pub(crate) fn stop_automation(
         &self,
         target: WindowHandle<crate::mirror::Mirror>,
@@ -500,19 +496,11 @@ impl Manager {
                                 } else {
                                     "ADB 就绪"
                                 })
-                            })
-                            .child(
-                                square_button("manager-tray", "收起到托盘", 32.)
-                                    .cursor_pointer()
-                                    .tooltip(|_, cx| hint("收起到托盘".into(), None, cx))
-                                    .hover(move |s| s.bg(rgb(theme.tint)))
-                                    .child(icon(Icon::Tray, 17., theme.ink))
-                                    .on_click(cx.listener(|_, _, w, cx| crate::tray::hide(w, cx))),
-                            ),
+                            }),
                     ),
             );
         if self.page == Page::About {
-            return root.child(self.about(cx));
+            return root.child(self.about(compact, cx));
         }
         if self.page == Page::Settings {
             return root.child(
@@ -742,79 +730,58 @@ impl Manager {
 }
 
 impl Manager {
-    fn about(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn about(&self, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = Palette::get(cx);
         let updater = cx.global::<Desktop>().updater.clone();
         let phase = updater.read(cx).phase;
         let busy = phase != crate::updater::Phase::Idle;
         div()
             .id("about-page")
-            .size_full()
+            .flex_1()
+            .w_full()
             .min_h_0()
             .overflow_y_scroll()
-            .p(px(24.))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .px(px(if compact { 16. } else { 24. }))
+            .py(px(20.))
             .child(
                 div()
-                    .max_w(px(650.))
+                    .text_size(px(25.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("关于 DroidPilot"),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "about-version-row".into())
+                    .w_full()
+                    .flex_none()
+                    .rounded(px(CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .bg(rgb(theme.surface))
+                    .p(px(16.))
                     .flex()
-                    .flex_col()
-                    .gap(px(16.))
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
                     .child(
                         div()
-                            .text_size(px(25.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("关于 DroidPilot"),
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("版本 v{}", crate::updater::VERSION)),
                     )
                     .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(rgb(theme.muted))
-                            .child("Android 设备管理、投屏控制与文件传输。"),
-                    )
-                    .child(
-                        div()
-                            .rounded(px(CONTROL_RADIUS))
-                            .border_1()
-                            .border_color(rgb(theme.line))
-                            .bg(rgb(theme.surface))
-                            .p(px(16.))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(6.))
-                                    .child(
-                                        div()
-                                            .text_size(px(16.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(format!(
-                                                "当前版本 v{}",
-                                                crate::updater::VERSION
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(rgb(theme.muted))
-                                            .child("检查到新版本后将自动下载、安装并重启。"),
-                                    ),
-                            )
-                            .child(
-                                button(theme, "app-update", phase.label(), Icon::Refresh, true)
-                                    .debug_selector(|| "app-update".into())
-                                    .when(busy, |b| b.opacity(0.65).cursor_default())
-                                    .when(!busy, |b| {
-                                        b.on_click(move |_, _, cx| {
-                                            updater.update(cx, |v, cx| v.start(cx));
-                                        })
-                                    }),
-                            ),
+                        button(theme, "app-update", phase.label(), Icon::Refresh, true)
+                            .debug_selector(|| "app-update".into())
+                            .when(busy, |b| b.opacity(0.65).cursor_default())
+                            .when(!busy, |b| {
+                                b.on_click(move |_, _, cx| {
+                                    updater.update(cx, |v, cx| v.start(cx));
+                                })
+                            }),
                     ),
             )
     }
@@ -860,6 +827,16 @@ mod tests {
         click(ui, "app-update");
         click(ui, "main-manager");
         click(ui, "main-about");
+        for (width, inset) in [(500., 16.), (960., 24.), (1280., 24.)] {
+            ui.simulate_resize(gpui::size(px(width), px(500.)));
+            ui.run_until_parked();
+            ui.update(|w, app| w.draw(app).clear(app));
+            let row = ui.debug_bounds("about-version-row").unwrap();
+            let button = ui.debug_bounds("app-update").unwrap();
+            assert_eq!(row.left(), px(inset));
+            assert_eq!(row.right(), px(width - inset));
+            assert!(row.contains(&button.origin) && row.contains(&button.bottom_right()));
+        }
         manager.read_with(ui, |v, app| {
             assert!(v.page == super::Page::About);
             assert_eq!(

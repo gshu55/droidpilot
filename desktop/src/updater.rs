@@ -34,9 +34,9 @@ impl Phase {
     pub fn label(self) -> String {
         match self {
             Self::Idle => "检查更新".into(),
-            Self::Checking => "正在检查…".into(),
-            Self::Downloading(percent) => format!("正在下载 {percent}%"),
-            Self::Installing => "正在安装…".into(),
+            Self::Checking => "检查中…".into(),
+            Self::Downloading(percent) => format!("下载 {percent}%"),
+            Self::Installing => "安装中…".into(),
         }
     }
 }
@@ -81,7 +81,7 @@ impl Updater {
                         cx.defer(crate::tray::quit);
                         return;
                     }
-                    Ok(false) => v.toasts.show(format!("已是最新版本 v{VERSION}"), cx),
+                    Ok(false) => v.toasts.show("已是最新版本", cx),
                     Err(e) => v.toasts.show(format!("更新失败 · {e}"), cx),
                 }
                 v.phase = Phase::Idle;

@@ -238,7 +238,6 @@ pub enum Icon {
     Paste,
     Expand,
     Pin,
-    Tray,
     Trash,
     VolumeUp,
     VolumeDown,
@@ -301,9 +300,6 @@ pub fn icon(kind: Icon, size: f32, color: u32) -> Svg {
         Icon::Expand => glyph!(r#"<path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/>"#),
         Icon::Pin => glyph!(r#"<path d="m15 3 6 6-3 1-4 5-1 3-7-7 3-1 5-4zM9.5 14.5 3 21"/>"#),
         Icon::Info => glyph!(r#"<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.2"/>"#),
-        Icon::Tray => {
-            glyph!(r#"<path d="M12 3v10m-4-4 4 4 4-4M3 14l3-5m15 5-3-5M3 14h5l2 3h4l2-3h5v6H3z"/>"#)
-        }
         Icon::Trash => glyph!(r#"<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>"#),
         Icon::VolumeUp => glyph!(r#"<path d="M3 9h4l5-4v14l-5-4H3zM19 9v6m-3-3h6"/>"#),
         Icon::VolumeDown => glyph!(r#"<path d="M3 9h4l5-4v14l-5-4H3zM16 12h6"/>"#),

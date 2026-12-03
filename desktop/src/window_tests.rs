@@ -407,18 +407,40 @@ fn native_pin_and_tray_restore() {
             crate::show_manager(cx).unwrap();
             cx.spawn(async move |cx| {
                 let result = check_pin_and_tray(temp.path(), cx).await;
+                let quit_requested = result.is_ok();
                 send.send(result.map_err(|e| e.to_string())).unwrap();
+                if quit_requested {
+                    cx.background_executor().timer(Duration::from_secs(8)).await;
+                    send.send(Err("tray menu failed to quit the app".into()))
+                        .unwrap();
+                }
                 cx.update(crate::tray::quit);
             })
             .detach();
         });
     recv.recv().unwrap().unwrap();
+    if let Ok(timeout) = recv.try_recv() {
+        timeout.unwrap();
+    }
 }
 
 async fn check_pin_and_tray(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::Result<()> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, PostMessageW, WM_LBUTTONUP, WS_EX_TOPMOST,
+        GWL_EXSTYLE, GetWindowLongPtrW, PostMessageW, SC_CLOSE, WM_COMMAND, WM_LBUTTONUP,
+        WM_SYSCOMMAND, WS_EX_TOPMOST,
+    };
+    let close_from_titlebar = |handle: gpui::AnyWindowHandle, cx: &mut AsyncApp| {
+        handle.update(cx, |_, w, _| {
+            let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(w)?.as_raw() else {
+                unreachable!()
+            };
+            ensure(
+                unsafe { PostMessageW(raw.hwnd.get() as _, WM_SYSCOMMAND, SC_CLOSE as usize, 0) }
+                    != 0,
+                "failed to deliver system close command",
+            )
+        })?
     };
     let manager = cx.update(|app| app.global::<Desktop>().manager.unwrap());
     if std::env::var_os("DROIDPILOT_PREVIEW_DIR").is_some() {
@@ -478,7 +500,7 @@ async fn check_pin_and_tray(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::
     cx.update_window(manager.into(), |_, w, cx| {
         enter(w, cx, "$DroidPilotTrayTest = 'session-preserved'")
     })?;
-    manager.update(cx, |_, w, cx| crate::tray::hide(w, cx))?;
+    close_from_titlebar(manager.into(), cx)?;
     let deadline = Instant::now() + Duration::from_secs(8);
     while !cx.update(|app| app.global::<Desktop>().hidden_manager.is_some()) {
         ensure(
@@ -492,25 +514,29 @@ async fn check_pin_and_tray(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::
         "hiding manager changed peer window",
     )?;
     for handle in peers {
-        handle.update(cx, |_, w, _| w.remove_window())?;
+        close_from_titlebar(handle.into(), cx)?;
     }
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !cx.update(|app| app.windows().is_empty()) {
+        ensure(Instant::now() < deadline, "device windows did not close")?;
+        tick(cx).await;
+    }
+    let [show, quit] = crate::tray::TEST_MENU_COMMANDS.get();
     ensure(
-        cx.update(|app| app.windows().is_empty()),
-        "main window still visible in tray mode",
+        show != u32::MAX && quit != u32::MAX && show != quit,
+        "missing native tray menu commands",
     )?;
-    // Deliver the shell's left-button notification to the registered tray window.
+    // tray-icon needs the system cursor to deliver mouse events. Use the native menu on locked desktops.
     let posted = cx.update(|app| unsafe {
-        PostMessageW(
-            app.global::<Desktop>()
-                .tray
-                .handle
-                .as_ref()
-                .unwrap()
-                .window_handle(),
-            6002,
-            0,
-            WM_LBUTTONUP as isize,
-        )
+        let handle = app.global::<Desktop>().tray.handle.as_ref().unwrap();
+        let mut cursor = windows_sys::Win32::Foundation::POINT::default();
+        if windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor) != 0
+            && handle.rect().is_some()
+        {
+            PostMessageW(handle.window_handle(), 6002, 0, WM_LBUTTONUP as isize)
+        } else {
+            PostMessageW(handle.window_handle(), WM_COMMAND, show as usize, 0)
+        }
     });
     ensure(posted != 0, "failed to deliver tray click")?;
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -544,7 +570,22 @@ async fn check_pin_and_tray(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::
         )?;
         tick(cx).await;
     }
-    Ok(())
+    close_from_titlebar(restored.into(), cx)?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !cx
+        .update(|app| app.windows().is_empty() && app.global::<Desktop>().hidden_manager.is_some())
+    {
+        ensure(
+            Instant::now() < deadline,
+            "restored manager did not return to tray",
+        )?;
+        tick(cx).await;
+    }
+    let posted = cx.update(|app| unsafe {
+        let tray = app.global::<Desktop>().tray.handle.as_ref().unwrap();
+        PostMessageW(tray.window_handle(), WM_COMMAND, quit as usize, 0)
+    });
+    ensure(posted != 0, "failed to deliver the tray quit command")
 }
 
 fn device_output(serial: &str, args: &[&str]) -> gpui::Result<String> {
