@@ -33,6 +33,8 @@ fn check_feed(
                     Err(e) => panic!("missing request for {path}: {e}"),
                 }
             };
+            // On Windows an accepted socket inherits the listener's nonblocking mode.
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
