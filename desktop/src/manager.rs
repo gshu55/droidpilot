@@ -115,26 +115,7 @@ impl Manager {
     }
 
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let updater = cx.global::<Desktop>().updater.clone();
-        cx.observe(&updater, |v: &mut Self, _, cx| {
-            if v.page == Page::About {
-                cx.notify();
-            }
-        })
-        .detach();
-        let mut manager = Self {
-            devices: Vec::new(),
-            device_scroll: Default::default(),
-            scanning: false,
-            scanned: false,
-            error: None,
-            page: Page::Devices,
-            settings: None,
-            choosing_target: false,
-            target: None,
-            terminals: HashMap::new(),
-            toasts: updater.read(cx).toasts.clone(),
-        };
+        let mut manager = Self::empty(cx);
         manager.scan(cx);
         cx.spawn(async move |view, cx| {
             loop {
@@ -153,6 +134,29 @@ impl Manager {
         })
         .detach();
         manager
+    }
+
+    fn empty(cx: &mut Context<Self>) -> Self {
+        let updater = cx.global::<Desktop>().updater.clone();
+        cx.observe(&updater, |v: &mut Self, _, cx| {
+            if v.page == Page::About {
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            devices: Vec::new(),
+            device_scroll: Default::default(),
+            scanning: false,
+            scanned: false,
+            error: None,
+            page: Page::Devices,
+            settings: None,
+            choosing_target: false,
+            target: None,
+            terminals: HashMap::new(),
+            toasts: updater.read(cx).toasts.clone(),
+        }
     }
 
     fn scan(&mut self, cx: &mut Context<Self>) {
@@ -837,7 +841,7 @@ mod tests {
         cx.update(|app| {
             crate::initialize_at(app, Default::default(), temp.path().join("prefs.json"))
         });
-        let (manager, ui) = cx.add_window_view(|_, cx| Manager::new(cx));
+        let (manager, ui) = cx.add_window_view(|_, cx| Manager::empty(cx));
         let click = |ui: &mut gpui::VisualTestContext, id| {
             ui.update(|w, app| w.draw(app).clear(app));
             let bounds = ui.debug_bounds(id).expect(id);
@@ -871,7 +875,7 @@ mod tests {
         cx.update(|app| {
             crate::initialize_at(app, Default::default(), temp.path().join("prefs.json"))
         });
-        let (manager, ui) = cx.add_window_view(|_, cx| Manager::new(cx));
+        let (manager, ui) = cx.add_window_view(|_, cx| Manager::empty(cx));
         ui.run_until_parked();
         manager.update(ui, |v, cx| {
             v.devices = (1..=150)

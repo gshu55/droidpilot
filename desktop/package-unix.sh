@@ -41,6 +41,7 @@ case "$(uname -s)" in
         set_value CFBundleIconFile DroidPilot.icns
         set_value CFBundleShortVersionString "$version"
         set_value CFBundleVersion "$version"
+        set_value NSAppleEventsUsageDescription 'DroidPilot 需要通过访达将更新安装到应用程序目录。'
         /usr/bin/codesign --force --sign - "$stage/DroidPilot.app"
         /usr/bin/codesign --verify --strict "$stage/DroidPilot.app"
         file="$out/DroidPilot-$version-$arch.app.zip"
