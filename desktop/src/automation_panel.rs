@@ -8,10 +8,40 @@ use crate::{
 use gpui::{prelude::*, *};
 use gpui_base::input::{InputEvent, InputState};
 use std::{
+    collections::HashSet,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+
+#[derive(Default)]
+pub(crate) struct ScriptLibrary {
+    pending: HashSet<PathBuf>,
+}
+
+pub(crate) enum LibraryChange {
+    Saved(PathBuf),
+    Deleted(PathBuf),
+}
+
+impl EventEmitter<LibraryChange> for ScriptLibrary {}
+
+impl ScriptLibrary {
+    // A second device window may have the same file open, even while a prompt is visible.
+    fn begin(path: &Path, cx: &mut App) -> Option<Entity<Self>> {
+        let library = cx.global::<Desktop>().script_library.clone();
+        library
+            .update(cx, |l, _| l.pending.insert(path.to_owned()))
+            .then_some(library)
+    }
+
+    fn finish(&mut self, path: &Path, change: Option<LibraryChange>, cx: &mut Context<Self>) {
+        self.pending.remove(path);
+        if let Some(change) = change {
+            cx.emit(change);
+        }
+    }
+}
 
 #[derive(Clone)]
 enum Choice {
@@ -68,6 +98,30 @@ fn library_directory(cx: &App) -> PathBuf {
 
 impl AutomationControls {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Mirror>) -> Self {
+        let library = cx.global::<Desktop>().script_library.clone();
+        cx.subscribe(&library, |v, _, change, cx| {
+            let ui = &mut v.automation;
+            match change {
+                LibraryChange::Deleted(path) => {
+                    if let Some(paths) = &mut ui.library {
+                        paths.retain(|p| p != path);
+                    }
+                    if ui.stored.as_ref() == Some(path) {
+                        ui.stored = None;
+                        ui.dirty = true;
+                    }
+                }
+                LibraryChange::Saved(path) => {
+                    if let Some(paths) = &mut ui.library
+                        && let Err(i) = paths.binary_search(path)
+                    {
+                        paths.insert(i, path.clone());
+                    }
+                }
+            }
+            cx.notify();
+        })
+        .detach();
         let script = Script::default();
         let wait = field("0", w, cx);
         let duration = field("0", w, cx);
@@ -488,6 +542,10 @@ impl Mirror {
         let mut script = ui.script.clone();
         script.name = name.clone();
         script.playback = options;
+        let Some(library) = ScriptLibrary::begin(&path, cx) else {
+            self.notice("此方案正在其他窗口中处理".into(), cx);
+            return;
+        };
         let to = path.clone();
         let saved = cx
             .background_executor()
@@ -496,6 +554,13 @@ impl Mirror {
         cx.notify();
         cx.spawn(async move |view, cx| {
             let result = saved.await;
+            library.update(cx, |l, cx| {
+                l.finish(
+                    &path,
+                    result.is_ok().then(|| LibraryChange::Saved(path.clone())),
+                    cx,
+                )
+            });
             let _ = view.update(cx, |v, cx| {
                 let ui = &mut v.automation;
                 ui.busy = false;
@@ -555,6 +620,10 @@ impl Mirror {
         match choice {
             Choice::New => self.install_script(Script::default(), None, w, cx),
             Choice::Open(path) => {
+                let Some(library) = ScriptLibrary::begin(&path, cx) else {
+                    self.notice("此方案正在其他窗口中处理".into(), cx);
+                    return;
+                };
                 let from = path.clone();
                 let loaded = cx
                     .background_executor()
@@ -563,6 +632,7 @@ impl Mirror {
                 cx.notify();
                 cx.spawn_in(w, async move |view, cx| {
                     let result = loaded.await;
+                    library.update(cx, |l, cx| l.finish(&path, None, cx));
                     let _ = view.update_in(cx, |v, w, cx| {
                         v.automation.busy = false;
                         match result {
@@ -574,6 +644,52 @@ impl Mirror {
                 .detach();
             }
         }
+    }
+
+    fn delete_script(&self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(library) = ScriptLibrary::begin(&path, cx) else {
+            self.toasts.show("此方案正在其他窗口中处理", cx);
+            return;
+        };
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let answer = crate::feedback::confirm(
+            "从方案库删除方案？",
+            &format!("「{name}」将从所有设备的方案库移除。已打开的编辑内容会保留。"),
+            "取消",
+            "删除",
+            w,
+            cx,
+        );
+        let toasts = self.toasts.clone();
+        cx.spawn(async move |_, cx| {
+            if !answer.await {
+                library.update(cx, |l, cx| l.finish(&path, None, cx));
+                return;
+            }
+            let target = path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { fs::remove_file(target) })
+                .await;
+            let removed = result.is_ok()
+                || result
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            library.update(cx, |l, cx| {
+                l.finish(
+                    &path,
+                    removed.then(|| LibraryChange::Deleted(path.clone())),
+                    cx,
+                )
+            });
+            let message = match result {
+                Ok(()) => "已删除方案".into(),
+                Err(_) if removed => "方案已从库中移除".into(),
+                Err(e) => format!("删除方案失败 · {e}"),
+            };
+            cx.update(|cx| toasts.show(message, cx));
+        })
+        .detach();
     }
 
     fn install_script(
@@ -599,6 +715,70 @@ impl Mirror {
         ui.dirty = false;
         ui.library = None;
         cx.notify();
+    }
+}
+
+#[cfg(all(test, feature = "window-tests"))]
+mod tests {
+    use super::{Mirror, Script, ScriptLibrary, Step};
+    use gpui::{Context, TestAppContext, VisualTestContext, Window};
+
+    #[gpui::test]
+    fn deleting_a_shared_script_preserves_open_editors(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        cx.update(|app| {
+            crate::initialize_at(app, Default::default(), temp.path().join("prefs.json"))
+        });
+        let mut script = Script::default();
+        script.name = "滑动".into();
+        script.steps.push(Step::tap((4, 3), (40, 30)));
+        let path = temp.path().join("operations/滑动.json");
+        script.save(&path, false).unwrap();
+        let new_editor = |id: &str, w: &mut Window, cx: &mut Context<Mirror>| {
+            let device = droidpilot_device::AdbDevice {
+                serial: id.into(),
+                model: None,
+                status: "offline".into(),
+                usb: false,
+            };
+            let mut v = Mirror::new(device, w, cx);
+            v.install_script(script.clone(), Some(path.clone()), w, cx);
+            v.automation.panel = true;
+            v.open_library(cx);
+            v
+        };
+        let first = cx
+            .add_window_view(|w, cx| new_editor("library-test-A", w, cx))
+            .0;
+        let (second, ui) = cx.add_window_view(|w, cx| new_editor("library-test-B", w, cx));
+        let remove = |ui: &mut VisualTestContext| {
+            ui.update(|w, app| second.update(app, |v, cx| v.delete_script(path.clone(), w, cx)));
+            ui.run_until_parked();
+        };
+        remove(ui);
+        assert!(ui.update(|_, app| ScriptLibrary::begin(&path, app).is_none()));
+        ui.simulate_keystrokes("escape");
+        assert!(path.exists());
+        first.read_with(ui, |v, _| {
+            assert_eq!(v.automation.stored.as_ref(), Some(&path))
+        });
+        remove(ui);
+        ui.simulate_keystrokes("tab enter");
+        assert!(!path.exists());
+        for editor in [&first, &second] {
+            editor.read_with(ui, |v, _| {
+                assert!(v.automation.library.as_ref().unwrap().is_empty());
+                assert!(v.automation.stored.is_none() && v.automation.dirty);
+                assert_eq!(v.automation.script.steps, script.steps);
+            });
+        }
+        second.update(ui, |v, cx| v.save_script(cx));
+        ui.run_until_parked();
+        assert_eq!(Script::load(&path).unwrap().steps, script.steps);
+        first.read_with(ui, |v, _| {
+            assert_eq!(v.automation.library.as_ref().unwrap(), &[path]);
+            assert!(v.automation.stored.is_none());
+        });
     }
 }
 
@@ -946,18 +1126,35 @@ impl Mirror {
                             .and_then(|s| s.to_str())
                             .unwrap_or("操作方案")
                             .to_owned();
+                        let remove = path.clone();
                         let path = path.clone();
-                        div()
-                            .id(("automation-file", i))
-                            .rounded(px(CONTROL_RADIUS))
-                            .bg(rgb(p.surface))
-                            .p(px(7.))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(p.tint)))
-                            .child(name)
-                            .on_click(cx.listener(move |v, _, w, cx| {
-                                v.choose_script(Choice::Open(path.clone()), w, cx)
-                            }))
+                        row()
+                            .child(
+                                div()
+                                    .id(("automation-file", i))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .rounded(px(CONTROL_RADIUS))
+                                    .bg(rgb(p.surface))
+                                    .p(px(7.))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(p.tint)))
+                                    .child(name)
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        v.choose_script(Choice::Open(path.clone()), w, cx)
+                                    })),
+                            )
+                            .child(
+                                square_button(("delete-script", i), "删除方案", 28.)
+                                    .cursor_pointer()
+                                    .tooltip(|_, cx| hint("删除方案".into(), None, cx))
+                                    .hover(move |s| s.bg(rgb(p.tint)))
+                                    .child(icon(Icon::Trash, 15., p.muted))
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        v.delete_script(remove.clone(), w, cx)
+                                    })),
+                            )
                     })),
             );
         }

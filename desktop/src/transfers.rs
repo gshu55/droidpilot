@@ -128,6 +128,12 @@ pub enum State {
     Skipped,
 }
 
+impl State {
+    pub fn is_history(&self) -> bool {
+        matches!(self, Self::Finished(_) | Self::Skipped)
+    }
+}
+
 pub struct Record {
     pub id: u64,
     pub name: String,
@@ -210,13 +216,20 @@ impl Transfers {
         self.advance(cx);
     }
 
+    pub fn remove_history(&mut self, ids: &HashSet<u64>, cx: &mut Context<Self>) -> usize {
+        let before = self.records.len();
+        self.records
+            .retain(|r| !(ids.contains(&r.id) && r.state.is_history()));
+        let removed = before - self.records.len();
+        if removed > 0 {
+            cx.notify();
+        }
+        removed
+    }
+
     fn advance(&mut self, cx: &mut Context<Self>) {
         while self.records.len() > 120 {
-            let Some(i) = self
-                .records
-                .iter()
-                .position(|r| matches!(r.state, State::Finished(_) | State::Skipped))
-            else {
+            let Some(i) = self.records.iter().position(|r| r.state.is_history()) else {
                 break;
             };
             self.records.remove(i);

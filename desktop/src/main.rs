@@ -14,6 +14,8 @@ mod stream;
 mod style;
 mod terminal;
 mod transfers;
+mod tray;
+mod window_pin;
 mod workspace;
 
 use droidpilot_device::AdbDevice;
@@ -27,6 +29,10 @@ use workspace::{DeviceTools, Tab};
 
 struct Desktop {
     manager: Option<WindowHandle<Manager>>,
+    hidden_manager: Option<(Entity<Manager>, WindowBounds, Option<DisplayId>)>,
+    tray: Option<tray::Handle>,
+    starting_tray: bool,
+    script_library: Entity<mirror::ScriptLibrary>,
     devices: HashMap<String, WindowHandle<Mirror>>,
     tools: HashMap<String, WindowHandle<DeviceTools>>,
     transfers: HashMap<String, Entity<Transfers>>,
@@ -53,12 +59,16 @@ fn write_clipboard(item: ClipboardItem, cx: &mut App) {
 fn main() {
     let streams = Rc::new(RefCell::new(Streams::default()));
     let running = streams.clone();
-    gpui_platform::application()
-        .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx| {
-            initialize(cx, running);
-            cx.activate(true);
-        });
+    let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
+    app.on_reopen(|cx| {
+        if cx.has_global::<Desktop>() {
+            let _ = show_manager(cx);
+        }
+    });
+    app.run(move |cx| {
+        initialize(cx, running);
+        cx.activate(true);
+    });
     streams.borrow_mut().shutdown();
 }
 
@@ -81,8 +91,13 @@ fn initialize_at(
     let palette = style::Palette::new(preferences.mode, preferences.accent, cx.window_appearance());
     palette.apply_input_colors(cx);
     let directory_updates = cx.new(|_| transfers::DirectoryUpdates);
+    let script_library = cx.new(|_| mirror::ScriptLibrary::default());
     cx.set_global(Desktop {
         manager: None,
+        hidden_manager: None,
+        tray: None,
+        starting_tray: false,
+        script_library,
         devices: HashMap::new(),
         tools: HashMap::new(),
         transfers: HashMap::new(),
@@ -107,6 +122,9 @@ fn initialize_at(
             desktop.manager = None;
         } else if let Some(manager) = desktop.manager {
             let _ = manager.update(cx, |_, _, cx| cx.notify());
+        }
+        if cx.global::<Desktop>().hidden_manager.is_none() && cx.windows().is_empty() {
+            cx.quit();
         }
     })
     .detach();
@@ -173,18 +191,62 @@ fn show_manager(cx: &mut App) -> gpui::Result<()> {
     {
         return Ok(());
     }
-    let bounds = Bounds::centered(None, size(px(720.), px(540.)), cx);
-    let options = window_options(
+    let hidden = cx.global::<Desktop>().hidden_manager.clone();
+    let previous_display = hidden
+        .as_ref()
+        .and_then(|(_, _, id)| *id)
+        .and_then(|id| cx.find_display(id));
+    let display = previous_display.clone().or_else(|| cx.primary_display());
+    let display_id = display.as_ref().map(|d| d.id());
+    let available = display
+        .as_ref()
+        .map(|d| d.visible_bounds().size)
+        .unwrap_or(size(px(960.), px(620.)));
+    let bounds = Bounds::centered(
+        display_id,
+        size(
+            px(960.).min(available.width),
+            px(620.).min(available.height),
+        ),
+        cx,
+    );
+    let mut options = window_options(
         "DroidPilot · 设备管理".into(),
         bounds,
-        size(px(500.), px(330.)),
+        size(
+            px(500.).min(available.width),
+            px(330.).min(available.height),
+        ),
     );
+    options.display_id = display_id;
+    if let Some((_, old_bounds, _)) = &hidden
+        && previous_display.is_some()
+    {
+        options.window_bounds = Some(*old_bounds);
+    }
     let handle = cx.open_window(options, |w, cx| {
         style::watch_appearance(w, cx);
-        cx.new(Manager::new)
+        if let Some((manager, _, _)) = hidden {
+            manager.update(cx, |m, cx| m.restored(w, cx));
+            manager
+        } else {
+            cx.new(Manager::new)
+        }
     })?;
-    cx.global_mut::<Desktop>().manager = Some(handle);
+    let desktop = cx.global_mut::<Desktop>();
+    desktop.manager = Some(handle);
+    desktop.hidden_manager = None;
     Ok(())
+}
+
+fn stow_manager(w: &mut Window, cx: &mut Context<Manager>) {
+    let saved = (
+        cx.entity(),
+        w.window_bounds(),
+        w.display(cx).map(|d| d.id()),
+    );
+    cx.global_mut::<Desktop>().hidden_manager = Some(saved);
+    w.remove_window();
 }
 
 fn open_device(device: AdbDevice, parent: &Window, cx: &mut App) -> gpui::Result<()> {

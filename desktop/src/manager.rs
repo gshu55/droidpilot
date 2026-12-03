@@ -4,6 +4,7 @@ use crate::{Desktop, open_device, open_tools, style::*, terminal::Terminal, work
 use droidpilot_device::{AdbDevice, list_devices};
 use gpui::{prelude::*, *};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -16,6 +17,7 @@ enum Page {
 
 pub struct Manager {
     pub devices: Vec<AdbDevice>,
+    device_scroll: UniformListScrollHandle,
     scanning: bool,
     scanned: bool,
     error: Option<String>,
@@ -28,6 +30,19 @@ pub struct Manager {
 }
 
 impl Manager {
+    pub(crate) fn restored(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Terminal
+            && let Some(terminal) = self.terminals.get(&self.target)
+        {
+            w.focus(&terminal.read(cx).focus.clone(), cx);
+        }
+        self.scan(cx);
+    }
+
+    pub(crate) fn tray_error(&self, err: anyhow::Error, cx: &mut App) {
+        self.toasts.show(format!("系统托盘不可用 · {err}"), cx);
+    }
+
     pub(crate) fn stop_automation(
         &self,
         target: WindowHandle<crate::mirror::Mirror>,
@@ -99,6 +114,7 @@ impl Manager {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mut manager = Self {
             devices: Vec::new(),
+            device_scroll: Default::default(),
             scanning: false,
             scanned: false,
             error: None,
@@ -113,7 +129,14 @@ impl Manager {
         cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(3)).await;
-                if view.update(cx, |manager, cx| manager.scan(cx)).is_err() {
+                if view
+                    .update(cx, |manager, cx| {
+                        if cx.global::<Desktop>().hidden_manager.is_none() {
+                            manager.scan(cx);
+                        }
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -165,7 +188,7 @@ impl Manager {
         cx.notify();
     }
 
-    fn row(&self, device: &AdbDevice, label: &str, cx: &mut Context<Self>) -> Div {
+    fn row(&self, device: &AdbDevice, compact: bool, cx: &mut Context<Self>) -> Div {
         let theme = Palette::get(cx);
         let opened = cx.global::<Desktop>().devices.contains_key(&device.serial);
         let mirror = cx.global::<Desktop>().devices.get(&device.serial).copied();
@@ -180,10 +203,38 @@ impl Manager {
         };
         let child = device.clone();
         let serial = device.serial.clone();
+        let model: SharedString = device
+            .model
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Android 设备")
+            .to_owned()
+            .into();
+        let row_button = |id: String, label: &'static str, glyph, primary| {
+            let id = SharedString::from(id);
+            if compact {
+                square_button(id, label, 32.)
+                    .cursor_pointer()
+                    .bg(rgb(if primary {
+                        theme.primary
+                    } else {
+                        theme.surface
+                    }))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .tooltip(move |_, cx| hint(label.into(), None, cx))
+                    .child(icon(
+                        glyph,
+                        16.,
+                        if primary { theme.on_primary } else { theme.ink },
+                    ))
+            } else {
+                button(theme, id, label, glyph, primary)
+            }
+        };
         let action = if ready || opened {
-            button(
-                theme,
-                SharedString::from(format!("open-{}", device.serial)),
+            row_button(
+                format!("open-{}", device.serial),
                 if opened {
                     "定位窗口"
                 } else {
@@ -209,11 +260,11 @@ impl Manager {
         };
         div()
             .w_full()
+            .h(px(78.))
             .flex()
             .items_center()
             .gap(px(9.))
             .px(px(12.))
-            .py(px(14.))
             .border_b_1()
             .border_color(rgb(theme.line))
             .bg(rgb(theme.surface))
@@ -241,15 +292,16 @@ impl Manager {
                     .gap(px(4.))
                     .child(
                         div()
+                            .id(SharedString::from(format!("model-{serial}")))
+                            .aria_label(model.clone())
+                            .tooltip({
+                                let model = model.clone();
+                                move |_, cx| hint(model.clone(), None, cx)
+                            })
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(15.))
-                            .child(
-                                device
-                                    .model
-                                    .clone()
-                                    .unwrap_or_else(|| "Android 设备".into()),
-                            ),
+                            .child(model),
                     )
                     .child(
                         div()
@@ -258,8 +310,12 @@ impl Manager {
                             .gap(px(5.))
                             .text_size(px(11.))
                             .text_color(rgb(theme.muted))
-                            .child(crate::device_id::serial_label(&device.serial, label, theme))
-                            .child(div().truncate().child(transport(device))),
+                            .child(crate::device_id::serial_label(
+                                &device.serial,
+                                &device.serial,
+                                theme,
+                            ))
+                            .child(div().flex_none().child(transport(device))),
                     )
                     .when_some(automation.clone(), |details, progress| {
                         details.child(
@@ -299,18 +355,13 @@ impl Manager {
             })
             .when(ready, |row| {
                 row.child(
-                    button(
-                        theme,
-                        SharedString::from(format!("files-{serial}")),
-                        "文件",
-                        Icon::Folder,
-                        false,
-                    )
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        if let Err(e) = open_tools(&serial, Tab::Files, w, cx) {
-                            v.toasts.show(e.to_string(), cx);
-                        }
-                    })),
+                    row_button(format!("files-{serial}"), "文件", Icon::Folder, false).on_click(
+                        cx.listener(move |v, _, w, cx| {
+                            if let Err(e) = open_tools(&serial, Tab::Files, w, cx) {
+                                v.toasts.show(e.to_string(), cx);
+                            }
+                        }),
+                    ),
                 )
             })
             .child(action)
@@ -334,7 +385,7 @@ fn transport(device: &AdbDevice) -> &'static str {
 }
 
 impl Manager {
-    fn content(&self, cx: &mut Context<Self>) -> Div {
+    fn content(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let theme = Palette::get(cx);
         let opened = &cx.global::<Desktop>().devices;
         let open_count = opened.len();
@@ -417,13 +468,23 @@ impl Manager {
                             } else {
                                 theme.accent
                             }))
-                            .child(if self.error.is_some() {
-                                "ADB 异常"
-                            } else if !self.scanned {
-                                "正在检测 ADB"
-                            } else {
-                                "ADB 就绪"
-                            }),
+                            .when(!compact, |status| {
+                                status.child(if self.error.is_some() {
+                                    "ADB 异常"
+                                } else if !self.scanned {
+                                    "正在检测 ADB"
+                                } else {
+                                    "ADB 就绪"
+                                })
+                            })
+                            .child(
+                                square_button("manager-tray", "收起到托盘", 32.)
+                                    .cursor_pointer()
+                                    .tooltip(|_, cx| hint("收起到托盘".into(), None, cx))
+                                    .hover(move |s| s.bg(rgb(theme.tint)))
+                                    .child(icon(Icon::Tray, 17., theme.ink))
+                                    .on_click(cx.listener(|_, _, w, cx| crate::tray::hide(w, cx))),
+                            ),
                     ),
             );
         if self.page == Page::Settings {
@@ -512,12 +573,6 @@ impl Manager {
                         .child(self.terminals[&self.target].clone()),
                 );
         }
-        let labels = crate::device_id::labels(&self.devices);
-        let rows: Vec<_> = self
-            .devices
-            .iter()
-            .map(|device| self.row(device, &labels[device.serial.as_str()], cx))
-            .collect();
         root.child(
             div()
                 .px(px(24.))
@@ -601,7 +656,7 @@ impl Manager {
                             .child(e),
                     )
                 })
-                .when(rows.is_empty(), |list| {
+                .when(self.devices.is_empty(), |list| {
                     list.child(
                         div()
                             .flex_1()
@@ -622,14 +677,27 @@ impl Manager {
                             ),
                     )
                 })
-                .when(!rows.is_empty(), |list| {
+                .when(!self.devices.is_empty(), |list| {
                     list.child(
                         div()
-                            .id("device-list")
+                            .relative()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .children(rows),
+                            .child(
+                                uniform_list(
+                                    "device-list",
+                                    self.devices.len(),
+                                    cx.processor(move |v, range: Range<usize>, _, cx| {
+                                        range.map(|ix| v.row(&v.devices[ix], compact, cx)).collect()
+                                    }),
+                                )
+                                .size_full()
+                                .track_scroll(&self.device_scroll),
+                            )
+                            .child(tool_scrollbar(
+                                &self.device_scroll.0.borrow().base_handle,
+                                theme,
+                            )),
                     )
                 }),
         )
@@ -637,7 +705,60 @@ impl Manager {
 }
 
 impl Render for Manager {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.content(cx).relative().child(self.toasts.clone())
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.content(w.viewport_size().width < px(700.), cx)
+            .relative()
+            .child(self.toasts.clone())
+    }
+}
+
+#[cfg(all(test, feature = "window-tests"))]
+mod tests {
+    use super::{AdbDevice, Manager};
+    use gpui::{ScrollDelta, ScrollEvent, ScrollStrategy, TestAppContext, point, px};
+
+    #[gpui::test]
+    fn large_device_list_scrolls_and_keeps_its_offset(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        cx.update(|app| {
+            crate::initialize_at(app, Default::default(), temp.path().join("prefs.json"))
+        });
+        let (manager, ui) = cx.add_window_view(|_, cx| Manager::new(cx));
+        ui.run_until_parked();
+        manager.update(ui, |v, cx| {
+            v.devices = (1..=150)
+                .map(|i| AdbDevice {
+                    model: Some(format!("Android 长名称的设备 {i}")),
+                    serial: format!("192.168.100.{i}:5555"),
+                    status: "device".into(),
+                    usb: false,
+                })
+                .collect();
+            cx.notify();
+        });
+        ui.update(|w, cx| w.draw(cx).clear(cx));
+        let scroll = manager.read_with(ui, |v, _| v.device_scroll.0.borrow().base_handle.clone());
+        assert!(scroll.max_offset().y > px(1000.));
+        ui.simulate_event(ScrollEvent {
+            position: scroll.bounds().center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-420.))),
+            ..Default::default()
+        });
+        ui.run_until_parked();
+        ui.update(|w, cx| w.draw(cx).clear(cx));
+        let offset = scroll.offset().y;
+        assert!(offset < px(0.));
+        manager.update(ui, |v, cx| {
+            v.devices.last_mut().unwrap().status = "offline".into();
+            cx.notify();
+        });
+        ui.update(|w, cx| w.draw(cx).clear(cx));
+        assert_eq!(scroll.offset().y, offset);
+        manager.update(ui, |v, cx| {
+            v.device_scroll.scroll_to_item(149, ScrollStrategy::Nearest);
+            cx.notify();
+        });
+        ui.update(|w, cx| w.draw(cx).clear(cx));
+        assert!(scroll.offset().y < offset);
     }
 }

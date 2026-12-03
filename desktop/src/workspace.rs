@@ -9,7 +9,7 @@ use crate::{
 use droidpilot_device::{AdbDevice, list_devices};
 use gpui::{prelude::*, *};
 use gpui_base::input::{InputEvent, InputState};
-use std::{ops::Range, path::PathBuf};
+use std::{collections::HashSet, ops::Range, path::PathBuf};
 
 #[cfg(all(test, feature = "window-tests", target_os = "windows"))]
 #[path = "file_window_tests.rs"]
@@ -1167,9 +1167,50 @@ impl DeviceTools {
             }))
     }
 
-    fn activity(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn confirm_history_removal(&self, id: Option<u64>, w: &mut Window, cx: &mut Context<Self>) {
+        let mut history = self
+            .queue
+            .read(cx)
+            .records
+            .iter()
+            .filter(|r| r.state.is_history());
+        let (ids, title, detail, button) = if let Some(id) = id {
+            let Some(record) = history.find(|r| r.id == id) else {
+                return;
+            };
+            (
+                HashSet::from([id]),
+                "删除这条传输记录？",
+                record.name.clone(),
+                "删除",
+            )
+        } else {
+            let ids: HashSet<_> = history.map(|r| r.id).collect();
+            if ids.is_empty() {
+                return;
+            }
+            let detail = format!(
+                "移除本设备的 {} 条已结束记录，保留文件和待处理任务。",
+                ids.len()
+            );
+            (ids, "清空传输记录？", detail, "清空")
+        };
+        let answer = feedback::confirm(title, &detail, "取消", button, w, cx);
+        let queue = self.queue.clone();
+        let toasts = self.toasts.clone();
+        cx.spawn(async move |_, cx| {
+            if answer.await {
+                let count = queue.update(cx, |q, cx| q.remove_history(&ids, cx));
+                cx.update(|cx| toasts.show(format!("已移除 {count} 条传输记录"), cx));
+            }
+        })
+        .detach();
+    }
+
+    fn activity(&self, cx: &mut Context<Self>) -> Div {
         let theme = Palette::get(cx);
         let queue = self.queue.read(cx);
+        let has_history = queue.records.iter().any(|r| r.state.is_history());
         let records = queue
             .records
             .iter()
@@ -1210,7 +1251,25 @@ impl DeviceTools {
                                     .text_color(rgb(color))
                                     .text_size(px(12.))
                                     .child(status),
-                            ),
+                            )
+                            .when(r.state.is_history(), |row| {
+                                row.child(
+                                    square_button(
+                                        ("remove-transfer", id as usize),
+                                        "删除传输记录",
+                                        28.,
+                                    )
+                                    .cursor_pointer()
+                                    .tooltip(|_, cx| hint("删除传输记录".into(), None, cx))
+                                    .hover(move |s| s.bg(rgb(theme.tint)))
+                                    .child(icon(Icon::Trash, 15., theme.muted))
+                                    .on_click(cx.listener(
+                                        move |v, _, w, cx| {
+                                            v.confirm_history_removal(Some(id), w, cx)
+                                        },
+                                    )),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -1247,19 +1306,49 @@ impl DeviceTools {
             })
             .collect::<Vec<_>>();
         div()
-            .id("history")
             .size_full()
-            .overflow_y_scroll()
+            .flex()
+            .flex_col()
             .bg(rgb(theme.surface))
-            .when(records.is_empty(), |d| {
-                d.child(
-                    div()
-                        .p(px(24.))
-                        .text_color(rgb(theme.muted))
-                        .child("暂无传输记录"),
-                )
-            })
-            .children(records)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(16.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(rgb(theme.line))
+                    .child(format!("{} 条记录", records.len()))
+                    .child(
+                        button(theme, "clear-history", "清空记录", Icon::Trash, false)
+                            .when(!has_history, |b| b.opacity(0.45))
+                            .when(has_history, |b| {
+                                b.on_click(
+                                    cx.listener(|v, _, w, cx| {
+                                        v.confirm_history_removal(None, w, cx)
+                                    }),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("history")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .when(records.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .p(px(24.))
+                                .text_color(rgb(theme.muted))
+                                .child("暂无传输记录"),
+                        )
+                    })
+                    .children(records),
+            )
     }
 
     fn settings(&self, cx: &mut Context<Self>) -> Div {

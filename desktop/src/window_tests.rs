@@ -395,6 +395,150 @@ async fn tick(cx: &AsyncApp) {
 mod gestures;
 use gestures::gesture_windows;
 
+#[test]
+#[ignore = "requires an interactive Windows desktop with a system tray"]
+fn native_pin_and_tray_restore() {
+    let (send, recv) = std::sync::mpsc::channel();
+    gpui_platform::application()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            let temp = tempfile::tempdir().unwrap();
+            initialize_at(cx, Default::default(), temp.path().join("prefs.json"));
+            crate::show_manager(cx).unwrap();
+            cx.spawn(async move |cx| {
+                let result = check_pin_and_tray(temp.path(), cx).await;
+                send.send(result.map_err(|e| e.to_string())).unwrap();
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    recv.recv().unwrap().unwrap();
+}
+
+async fn check_pin_and_tray(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::Result<()> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, PostMessageW, WM_LBUTTONUP, WS_EX_TOPMOST,
+    };
+    let manager = cx.update(|app| app.global::<Desktop>().manager.unwrap());
+    let mut peers = Vec::new();
+    for id in ["pin-test-A", "pin-test-B"] {
+        let handle = cx.update(|app| {
+            app.open_window(Default::default(), |w, app| {
+                app.new(|cx| {
+                    Mirror::new(
+                        AdbDevice {
+                            serial: id.into(),
+                            status: "offline".into(),
+                            model: None,
+                            usb: false,
+                        },
+                        w,
+                        cx,
+                    )
+                })
+            })
+        })?;
+        peers.push(handle);
+    }
+    let [a, b] = [peers[0], peers[1]];
+    let pinned = |w: &Window| -> bool {
+        let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(w).unwrap().as_raw()
+        else {
+            unreachable!()
+        };
+        unsafe { GetWindowLongPtrW(raw.hwnd.get() as _, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }
+    };
+    for (handle, expected_a, expected_b) in [(a, true, false), (b, true, true), (a, false, true)] {
+        handle.update(cx, |v, w, cx| v.command(super::Tool::Pin, w, cx))?;
+        ensure(
+            a.update(cx, |_, w, _| pinned(w))? == expected_a
+                && b.update(cx, |_, w, _| pinned(w))? == expected_b,
+            "native topmost flags differ",
+        )?;
+    }
+    manager.update(cx, |m, w, cx| {
+        w.activate_window();
+        m.open_terminal(None, w, cx);
+    })?;
+    cx.background_executor()
+        .timer(Duration::from_millis(1600))
+        .await;
+    let enter = |w: &mut Window, cx: &mut App, command: &str| {
+        type_text(command, w, cx);
+        w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+    };
+    cx.update_window(manager.into(), |_, w, cx| {
+        enter(w, cx, "$DroidPilotTrayTest = 'session-preserved'")
+    })?;
+    manager.update(cx, |_, w, cx| crate::tray::hide(w, cx))?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !cx.update(|app| app.global::<Desktop>().hidden_manager.is_some()) {
+        ensure(
+            Instant::now() < deadline,
+            "tray registration/hide timed out",
+        )?;
+        tick(cx).await;
+    }
+    ensure(
+        b.update(cx, |_, w, _| pinned(w))?,
+        "hiding manager changed peer window",
+    )?;
+    for handle in peers {
+        handle.update(cx, |_, w, _| w.remove_window())?;
+    }
+    ensure(
+        cx.update(|app| app.windows().is_empty()),
+        "main window still visible in tray mode",
+    )?;
+    // Deliver the shell's left-button notification to the registered tray window.
+    let posted = cx.update(|app| unsafe {
+        PostMessageW(
+            app.global::<Desktop>()
+                .tray
+                .as_ref()
+                .unwrap()
+                .window_handle(),
+            6002,
+            0,
+            WM_LBUTTONUP as isize,
+        )
+    });
+    ensure(posted != 0, "failed to deliver tray click")?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let restored = loop {
+        if let Some(handle) = cx.update(|app| app.global::<Desktop>().manager) {
+            break handle;
+        }
+        ensure(
+            Instant::now() < deadline,
+            "tray click did not restore manager",
+        )?;
+        tick(cx).await;
+    };
+    let path = temp.join("restored.txt");
+    tick(cx).await;
+    cx.update_window(restored.into(), |_, w, cx| {
+        enter(
+            w,
+            cx,
+            &format!(
+                "[IO.File]::WriteAllText('{}',$DroidPilotTrayTest)",
+                path.display().to_string().replace('\'', "''")
+            ),
+        )
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::fs::read_to_string(&path).as_deref().ok() != Some("session-preserved") {
+        ensure(
+            Instant::now() < deadline,
+            "restored terminal lost its shell state or keyboard focus",
+        )?;
+        tick(cx).await;
+    }
+    Ok(())
+}
+
 fn device_output(serial: &str, args: &[&str]) -> gpui::Result<String> {
     let mut command = vec!["-s", serial];
     command.extend_from_slice(args);

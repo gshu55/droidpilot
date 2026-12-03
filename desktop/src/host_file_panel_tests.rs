@@ -4,6 +4,67 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use std::{fs, time::Duration};
 
 #[gpui::test]
+fn clear_history_keeps_live_jobs_and_new_completions(cx: &mut TestAppContext) {
+    use crate::transfers::{Job, Record, State, Transfers};
+    let temp = tempfile::tempdir().unwrap();
+    cx.update(|app| crate::initialize_at(app, Default::default(), temp.path().join("prefs.json")));
+    let (panel, ui) = cx.add_window_view(|w, cx| DeviceTools::new("A", Tab::Activity, w, cx));
+    let queue = panel.read_with(ui, |v, _| v.queue.clone());
+    let other = ui.update(|_, app| Transfers::for_device("B", app));
+    for q in [&queue, &other] {
+        q.update(ui, |q, cx| {
+            let job = || Job::Install {
+                serial: "A".into(),
+                source: temp.path().join("app.apk"),
+            };
+            for (i, state) in [
+                State::Finished(Ok("ok".into())),
+                State::Skipped,
+                State::Finished(Err("failed".into())),
+                State::Running,
+                State::ChooseApk(job()),
+                State::Queued(job()),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                q.records.push_back(Record {
+                    id: i as u64,
+                    name: format!("{i}.apk"),
+                    target: "A".into(),
+                    state,
+                });
+            }
+            cx.notify();
+        });
+    }
+    let prompt = |ui: &mut VisualTestContext, id| {
+        ui.update(|w, app| panel.update(app, |v, cx| v.confirm_history_removal(id, w, cx)));
+        ui.run_until_parked();
+    };
+    prompt(ui, Some(0));
+    ui.simulate_keystrokes("escape");
+    assert_eq!(queue.read_with(ui, |q, _| q.records.len()), 6);
+    prompt(ui, Some(0));
+    ui.simulate_keystrokes("tab enter");
+    assert_eq!(queue.read_with(ui, |q, _| q.records.front().unwrap().id), 1);
+    prompt(ui, None);
+    queue.update(ui, |q, _| {
+        q.records.iter_mut().find(|r| r.id == 3).unwrap().state = State::Finished(Ok("late".into()))
+    });
+    ui.simulate_keystrokes("tab enter");
+    assert_eq!(
+        queue.read_with(ui, |q, _| q
+            .records
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()),
+        [3, 4, 5]
+    );
+    assert_eq!(other.read_with(ui, |q, _| q.records.len()), 6);
+}
+
+#[gpui::test]
 fn host_file_panel_coalesces_batch_changes_for_open_destinations(cx: &mut TestAppContext) {
     use crate::transfers::{self, Job, State};
     let temp = tempfile::tempdir().unwrap();

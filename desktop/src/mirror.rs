@@ -15,6 +15,7 @@ use image::ImageEncoder;
 #[path = "automation_panel.rs"]
 mod automation_panel;
 use automation_panel::AutomationControls;
+pub(crate) use automation_panel::ScriptLibrary;
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -38,6 +39,8 @@ pub struct Mirror {
     serial: String,
     focus: FocusHandle,
     rail_scroll: ScrollHandle,
+    pinned: bool,
+    system_pin_menu: bool,
     session: Option<Session>,
     reader: Option<Task<()>>,
     copying: Option<Task<()>>,
@@ -63,6 +66,7 @@ enum Tool {
     Record,
     Automation,
     Fullscreen,
+    Pin,
     Devices,
     Files,
     Terminal,
@@ -122,6 +126,8 @@ impl Mirror {
             serial: device.serial,
             focus,
             rail_scroll: ScrollHandle::new(),
+            pinned: false,
+            system_pin_menu: crate::window_pin::uses_system_menu(window),
             session: None,
             reader: None,
             copying: None,
@@ -135,7 +141,11 @@ impl Mirror {
             automation: AutomationControls::new(window, cx),
             shaking: false,
         };
-        view.connect(window, cx);
+        if device.status == "device" {
+            view.connect(window, cx);
+        } else {
+            view.error = Some("设备尚未连接".into());
+        }
         view
     }
 
@@ -327,6 +337,19 @@ impl Mirror {
                 }
             }
             Tool::Fullscreen => window.toggle_fullscreen(),
+            Tool::Pin => {
+                if self.system_pin_menu {
+                    window.show_window_menu(window.mouse_position());
+                } else {
+                    match crate::window_pin::set(window, !self.pinned) {
+                        Ok(()) => {
+                            self.pinned = !self.pinned;
+                            cx.notify();
+                        }
+                        Err(err) => self.notice(format!("无法切换窗口置顶 · {err}"), cx),
+                    }
+                }
+            }
             Tool::Record if self.recording.is_some() => self.toggle_recording(cx),
             _ if self.picture.is_none() => {}
             Tool::Key(_) | Tool::Paste | Tool::Shake
@@ -674,7 +697,12 @@ impl Mirror {
         let available = self.picture.is_some()
             || matches!(
                 tool,
-                Tool::Devices | Tool::Fullscreen | Tool::Files | Tool::Terminal | Tool::Automation
+                Tool::Devices
+                    | Tool::Fullscreen
+                    | Tool::Pin
+                    | Tool::Files
+                    | Tool::Terminal
+                    | Tool::Automation
             );
         let enabled = available
             && !((self.automation.player.is_some() || self.automation.picking)
@@ -682,11 +710,13 @@ impl Mirror {
             && !(matches!(tool, Tool::Shake) && self.shaking)
             && !(matches!(tool, Tool::Record)
                 && self.recording.as_ref().is_some_and(|r| r.stopping));
+        let selected = (matches!(tool, Tool::Automation)
+            && (self.automation.panel || self.automation.active()))
+            || (matches!(tool, Tool::Pin) && self.pinned);
         let fg = if !enabled {
             0x8c929b
         } else if matches!(tool, Tool::Files | Tool::Terminal)
-            || (matches!(tool, Tool::Automation)
-                && (self.automation.panel || self.automation.active()))
+            || selected
             || (matches!(tool, Tool::Record) && self.recording.is_some())
         {
             theme.accent
@@ -696,15 +726,24 @@ impl Mirror {
         square_button(label, label, TOOL_SIZE)
             .when_some(shortcut, |b, keys| b.aria_keyshortcuts(keys))
             .tooltip(move |_, cx| hint(label.into(), shortcut, cx))
-            .when(
-                matches!(tool, Tool::Automation)
-                    && (self.automation.panel || self.automation.active()),
-                |d| d.bg(rgb(theme.tint)),
-            )
+            .when(selected, |d| d.bg(rgb(theme.tint)))
+            .when(matches!(tool, Tool::Pin) && !self.system_pin_menu, |b| {
+                b.aria_toggled(self.pinned.into())
+            })
             .when(enabled, |b| {
                 b.cursor_pointer()
                     .hover(move |s| s.bg(rgb(theme.tint)))
-                    .on_click(cx.listener(move |v, _, w, cx| v.command(tool, w, cx)))
+                    .map(|b| {
+                        if matches!(tool, Tool::Pin) && self.system_pin_menu {
+                            // Wayland's window menu uses the serial of the current mouse press.
+                            b.on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |v, _, w, cx| v.command(tool, w, cx)),
+                            )
+                        } else {
+                            b.on_click(cx.listener(move |v, _, w, cx| v.command(tool, w, cx)))
+                        }
+                    })
             })
             .child(icon(symbol, 20., fg))
     }
@@ -935,6 +974,18 @@ impl Render for Mirror {
             .child(self.rail_button("复制到电脑", Icon::Copy, Tool::Copy, cx))
             .child(self.rail_button("粘贴到设备", Icon::Paste, Tool::Paste, cx))
             .child(self.rail_button("全屏", Icon::Expand, Tool::Fullscreen, cx))
+            .child(self.rail_button(
+                if self.system_pin_menu {
+                    "窗口菜单 · 置顶"
+                } else if self.pinned {
+                    "取消置顶"
+                } else {
+                    "窗口置顶"
+                },
+                Icon::Pin,
+                Tool::Pin,
+                cx,
+            ))
             .child(div().flex_1())
             .child(rule())
             .child(self.rail_button("设备管理", Icon::Devices, Tool::Devices, cx));
