@@ -37,7 +37,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake pkg-config dpkg-dev libssl-dev libxkbcommon-x11-dev libfontconfig-dev libwayland-dev libasound2-dev libvulkan-dev libudev-dev xvfb xauth x11-utils weston mesa-vulkan-drivers
+          sudo apt-get install -y clang cmake pkg-config dpkg-dev libssl-dev libxkbcommon-x11-dev libfontconfig-dev libwayland-dev libasound2-dev libvulkan-dev libudev-dev xvfb xauth x11-utils openbox weston mesa-vulkan-drivers
           if [ "$(dpkg --print-architecture)" = arm64 ]; then sudo apt-get install -y adb; fi
       - uses: Swatinem/rust-cache@v2
       - if: runner.os != 'Linux'
@@ -53,6 +53,26 @@ jobs:
           xvfb-run -a cargo test --workspace --locked --features droidpilot-desktop/window-tests
           xvfb-run -a cargo test --locked -p droidpilot-desktop --features window-tests linux_system_file_clipboard -- --ignored --test-threads=1
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET DROIDPILOT_TEST_HOST_CLIPBOARD=1 xvfb-run -a cargo test --locked -p droidpilot-desktop --features window-tests --test host_clipboard
+      - name: Check independent window levels on X11
+        if: runner.os == 'Linux'
+        env:
+          DROIDPILOT_TEST_WINDOW_PIN: '1'
+        run: |
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a sh -ec '
+            openbox > "$RUNNER_TEMP/openbox.log" 2>&1 &
+            wm=$!
+            trap "kill $wm 2>/dev/null || true" EXIT
+            for i in $(seq 1 50); do
+              xprop -root _NET_SUPPORTED | grep -q _NET_WM_STATE_ABOVE && break
+              sleep 0.2
+            done
+            cargo test --locked -p droidpilot-desktop --features window-tests --test native_window_pin
+          '
+      - name: Check independent AppKit window levels
+        if: runner.os == 'macOS'
+        env:
+          DROIDPILOT_TEST_WINDOW_PIN: '1'
+        run: cargo test --locked -p droidpilot-desktop --features window-tests --test native_window_pin
       - run: cargo build --release --locked -p droidpilot-desktop
       - if: runner.os == 'Windows'
         shell: pwsh

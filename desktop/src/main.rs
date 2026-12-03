@@ -30,8 +30,7 @@ use workspace::{DeviceTools, Tab};
 struct Desktop {
     manager: Option<WindowHandle<Manager>>,
     hidden_manager: Option<(Entity<Manager>, WindowBounds, Option<DisplayId>)>,
-    tray: Option<tray::Handle>,
-    starting_tray: bool,
+    tray: tray::Tray,
     script_library: Entity<mirror::ScriptLibrary>,
     devices: HashMap<String, WindowHandle<Mirror>>,
     tools: HashMap<String, WindowHandle<DeviceTools>>,
@@ -95,8 +94,7 @@ fn initialize_at(
     cx.set_global(Desktop {
         manager: None,
         hidden_manager: None,
-        tray: None,
-        starting_tray: false,
+        tray: Default::default(),
         script_library,
         devices: HashMap::new(),
         tools: HashMap::new(),

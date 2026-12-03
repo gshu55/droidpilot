@@ -1,5 +1,5 @@
 use crate::{Desktop, manager::Manager, show_manager, stow_manager};
-use async_channel::Sender;
+use async_channel::{Receiver, Sender};
 use gpui::{App, Context, Window, WindowHandle};
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -14,27 +14,44 @@ enum Action {
     Unavailable,
 }
 
+#[derive(Default)]
+pub struct Tray {
+    pub(super) handle: Option<Handle>,
+    starting: bool,
+    events: Option<(Sender<Action>, Receiver<Action>)>,
+}
+
 pub fn hide(w: &mut Window, cx: &mut Context<Manager>) {
-    if cx.global::<Desktop>().tray.is_some() {
+    if cx.global::<Desktop>().tray.handle.is_some() {
         stow_manager(w, cx);
-    } else if !cx.global::<Desktop>().starting_tray
+    } else if !cx.global::<Desktop>().tray.starting
         && let Some(manager) = cx.global::<Desktop>().manager
     {
-        cx.global_mut::<Desktop>().starting_tray = true;
         start(manager, cx);
     }
 }
 
 fn start(manager: WindowHandle<Manager>, cx: &mut App) {
+    let tray = &mut cx.global_mut::<Desktop>().tray;
+    tray.starting = true;
+    // The native event handlers can be registered only once. Keep their channel across retries.
+    let (send, events) = tray
+        .events
+        .get_or_insert_with(|| {
+            let (send, events) = async_channel::unbounded();
+            #[cfg(any(windows, target_os = "macos"))]
+            register_events(send.clone());
+            (send, events)
+        })
+        .clone();
     cx.spawn(async move |cx| {
-        let (send, events) = async_channel::unbounded();
         let tray = create(send).await;
         let ready = tray.is_ok();
         cx.update(|cx| {
-            cx.global_mut::<Desktop>().starting_tray = false;
+            cx.global_mut::<Desktop>().tray.starting = false;
             match tray {
                 Ok(tray) => {
-                    cx.global_mut::<Desktop>().tray = Some(tray);
+                    cx.global_mut::<Desktop>().tray.handle = Some(tray);
                     let _ = manager.update(cx, |_, w, cx| stow_manager(w, cx));
                 }
                 Err(e) => {
@@ -57,7 +74,7 @@ fn start(manager: WindowHandle<Manager>, cx: &mut App) {
                 #[cfg(target_os = "linux")]
                 Action::Unavailable => {
                     cx.update(|cx| {
-                        cx.global_mut::<Desktop>().tray = None;
+                        cx.global_mut::<Desktop>().tray.handle = None;
                         if cx.global::<Desktop>().hidden_manager.is_some() {
                             let _ = show_manager(cx);
                         }
@@ -75,10 +92,10 @@ fn icon() -> anyhow::Result<image::RgbaImage> {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-async fn create(send: Sender<Action>) -> anyhow::Result<Handle> {
+async fn create(_: Sender<Action>) -> anyhow::Result<Handle> {
     use tray_icon::{
-        MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
-        menu::{Menu, MenuEvent, MenuItem},
+        TrayIconBuilder,
+        menu::{Menu, MenuItem},
     };
     let show = MenuItem::with_id("show-manager", "显示主窗口", true, None);
     let quit = MenuItem::with_id("quit", "退出 DroidPilot", true, None);
@@ -92,6 +109,12 @@ async fn create(send: Sender<Action>) -> anyhow::Result<Handle> {
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .build()?;
+    Ok(handle)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn register_events(send: Sender<Action>) {
+    use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent, menu::MenuEvent};
     let click = send.clone();
     TrayIconEvent::set_event_handler(Some(move |event| {
         if matches!(
@@ -114,7 +137,6 @@ async fn create(send: Sender<Action>) -> anyhow::Result<Handle> {
         }
         _ => {}
     }));
-    Ok(handle)
 }
 
 #[cfg(target_os = "linux")]

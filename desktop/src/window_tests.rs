@@ -496,6 +496,7 @@ async fn check_pin_and_tray(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::
         PostMessageW(
             app.global::<Desktop>()
                 .tray
+                .handle
                 .as_ref()
                 .unwrap()
                 .window_handle(),

@@ -150,12 +150,12 @@ impl Manager {
             return;
         }
         self.scanning = true;
-        cx.notify();
         let result = cx.background_executor().spawn(async { list_devices() });
         cx.spawn(async move |view, cx| {
             let result = result.await;
             let _ = view.update(cx, |manager, cx| {
                 manager.scanning = false;
+                let first_scan = !manager.scanned;
                 manager.scanned = true;
                 match result {
                     Ok(mut devices) => {
@@ -170,10 +170,18 @@ impl Manager {
                             }
                         }
                         devices.sort_by(|a, b| a.model.cmp(&b.model).then(a.serial.cmp(&b.serial)));
+                        if !first_scan && devices == manager.devices && manager.error.is_none() {
+                            return;
+                        }
                         manager.devices = devices;
                         manager.error = None;
                     }
-                    Err(error) => manager.error = Some(error),
+                    Err(error) => {
+                        if manager.error.as_ref() == Some(&error) {
+                            return;
+                        }
+                        manager.error = Some(error);
+                    }
                 }
                 cx.notify();
             });
@@ -390,12 +398,12 @@ impl Manager {
         let opened = &cx.global::<Desktop>().devices;
         let open_count = opened.len();
         let online = self.devices.iter().filter(|d| d.status == "device").count();
-        let remaining: Vec<_> = self
+        let multiple_unopened = self
             .devices
             .iter()
             .filter(|d| d.status == "device" && !opened.contains_key(&d.serial))
-            .cloned()
-            .collect();
+            .nth(1)
+            .is_some();
         let summary = format!("{online} 个在线连接   ·   {open_count} 个投屏窗口");
         let empty = if !self.scanned {
             "正在查找 Android 设备…"
@@ -604,12 +612,22 @@ impl Manager {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .when(remaining.len() > 1, |row| {
+                        .when(multiple_unopened, |row| {
                             row.child(
                                 button(theme, "open-all", "全部打开", Icon::Devices, true)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        for device in &remaining {
-                                            this.open(device.clone(), window, cx);
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let opened = &cx.global::<Desktop>().devices;
+                                        let remaining: Vec<_> = this
+                                            .devices
+                                            .iter()
+                                            .filter(|d| {
+                                                d.status == "device"
+                                                    && !opened.contains_key(&d.serial)
+                                            })
+                                            .cloned()
+                                            .collect();
+                                        for device in remaining {
+                                            this.open(device, window, cx);
                                         }
                                     })),
                             )

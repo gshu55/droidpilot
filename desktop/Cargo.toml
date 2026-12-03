@@ -52,5 +52,9 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_UI_
 name = "host_clipboard"
 harness = false
 
+[[test]]
+name = "native_window_pin"
+harness = false
+
 [features]
 window-tests = ["gpui/test-support", "gpui_platform/test-support"]

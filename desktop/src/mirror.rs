@@ -339,7 +339,11 @@ impl Mirror {
             Tool::Fullscreen => window.toggle_fullscreen(),
             Tool::Pin => {
                 if self.system_pin_menu {
-                    window.show_window_menu(window.mouse_position());
+                    if window.window_controls().window_menu {
+                        window.show_window_menu(window.mouse_position());
+                    } else {
+                        self.notice("当前桌面未提供窗口置顶菜单".into(), cx);
+                    }
                 } else {
                     match crate::window_pin::set(window, !self.pinned) {
                         Ok(()) => {
