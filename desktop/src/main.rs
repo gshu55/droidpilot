@@ -122,7 +122,12 @@ fn initialize_at(
             let _ = manager.update(cx, |_, _, cx| cx.notify());
         }
         if cx.global::<Desktop>().hidden_manager.is_none() && cx.windows().is_empty() {
-            cx.quit();
+            // Let the platform release the closing window before stopping its event loop.
+            cx.defer(|cx| {
+                if cx.global::<Desktop>().hidden_manager.is_none() && cx.windows().is_empty() {
+                    cx.quit();
+                }
+            });
         }
     })
     .detach();

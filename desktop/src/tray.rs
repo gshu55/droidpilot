@@ -68,7 +68,7 @@ fn start(manager: WindowHandle<Manager>, cx: &mut App) {
                     let _ = show_manager(cx);
                 }),
                 Action::Quit => {
-                    cx.update(|cx| cx.quit());
+                    cx.update(quit);
                     break;
                 }
                 #[cfg(target_os = "linux")]
@@ -85,6 +85,20 @@ fn start(manager: WindowHandle<Manager>, cx: &mut App) {
         }
     })
     .detach();
+}
+
+pub(super) fn quit(cx: &mut App) {
+    let desktop = cx.global_mut::<Desktop>();
+    desktop.hidden_manager = None;
+    desktop.tray.handle = None;
+    let windows = cx.windows();
+    if windows.is_empty() {
+        cx.quit();
+    } else {
+        for handle in windows {
+            let _ = handle.update(cx, |_, w, _| w.remove_window());
+        }
+    }
 }
 
 fn icon() -> anyhow::Result<image::RgbaImage> {

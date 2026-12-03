@@ -408,7 +408,7 @@ fn native_pin_and_tray_restore() {
             cx.spawn(async move |cx| {
                 let result = check_pin_and_tray(temp.path(), cx).await;
                 send.send(result.map_err(|e| e.to_string())).unwrap();
-                cx.update(|cx| cx.quit());
+                cx.update(crate::tray::quit);
             })
             .detach();
         });
@@ -421,6 +421,13 @@ async fn check_pin_and_tray(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::
         GWL_EXSTYLE, GetWindowLongPtrW, PostMessageW, WM_LBUTTONUP, WS_EX_TOPMOST,
     };
     let manager = cx.update(|app| app.global::<Desktop>().manager.unwrap());
+    if std::env::var_os("DROIDPILOT_PREVIEW_DIR").is_some() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while manager.read_with(cx, |m, _| m.devices.is_empty())? && Instant::now() < deadline {
+            tick(cx).await;
+        }
+        save_preview(manager, "manager-window-review.png", cx)?;
+    }
     let mut peers = Vec::new();
     for id in ["pin-test-A", "pin-test-B"] {
         let handle = cx.update(|app| {
