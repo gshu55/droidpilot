@@ -1,11 +1,14 @@
 {
   "name": "droidpilot",
   "private": true,
-  "version": "1.1.4",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "start": "cargo run --locked",
+    "dev": "cargo run --locked",
+    "dev:web": "vite",
+    "build": "cargo build --release --locked",
+    "build:web": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "clean": "rimraf dist src-tauri/target",
     "tauri": "tauri",

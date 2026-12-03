@@ -2,6 +2,7 @@ node_modules/
 .pnpm-store/
 dist/
 src-tauri/target/
+/target/
 
 .DS_Store
 Thumbs.db

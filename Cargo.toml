@@ -1,0 +1,17 @@
+[workspace]
+members = ["crates/device", "desktop"]
+default-members = ["desktop"]
+exclude = ["src-tauri"]
+resolver = "3"
+
+[profile.dev]
+debug = 1
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.package.openh264-sys2]
+opt-level = 2
+
+[profile.dev.package.openh264]
+opt-level = 2

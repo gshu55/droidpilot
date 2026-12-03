@@ -1,0 +1,27 @@
+#include <winver.h>
+#define AS_TEXT_INNER(x) #x
+#define AS_TEXT(x) AS_TEXT_INNER(x)
+
+1 ICON "droidpilot.ico"
+
+1 VERSIONINFO
+FILEVERSION APP_VERSION_TUPLE
+PRODUCTVERSION APP_VERSION_TUPLE
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "DroidPilot"
+            VALUE "ProductName", "DroidPilot"
+            VALUE "FileVersion", AS_TEXT(APP_VERSION)
+            VALUE "ProductVersion", AS_TEXT(APP_VERSION)
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

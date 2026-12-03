@@ -1,0 +1,117 @@
+name: Native desktop
+on:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'crates/device/**'
+      - 'src-tauri/**'
+      - 'src/**'
+      - 'tests/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'vite.config.ts'
+      - 'Cargo.*'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/native-desktop.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.release && '["windows-2025","ubuntu-24.04","ubuntu-24.04-arm","macos-15"]' || '["windows-2025","ubuntu-24.04","ubuntu-24.04-arm","macos-15","macos-15-intel"]') }}
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake pkg-config dpkg-dev libssl-dev libxkbcommon-x11-dev libfontconfig-dev libwayland-dev libasound2-dev libvulkan-dev libudev-dev xvfb xauth x11-utils weston mesa-vulkan-drivers
+          if [ "$(dpkg --print-architecture)" = arm64 ]; then sudo apt-get install -y adb; fi
+      - uses: Swatinem/rust-cache@v2
+      - if: runner.os != 'Linux'
+        run: cargo test --workspace --locked --features droidpilot-desktop/window-tests
+      - if: runner.os == 'Windows'
+        run: cargo test --locked -p droidpilot-desktop --features window-tests embedded_terminal_has_no_visible_console -- --ignored --test-threads=1
+      - if: runner.os != 'Linux'
+        env:
+          DROIDPILOT_TEST_HOST_CLIPBOARD: '1'
+        run: cargo test --locked -p droidpilot-desktop --features window-tests --test host_clipboard
+      - if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a cargo test --workspace --locked --features droidpilot-desktop/window-tests
+          xvfb-run -a cargo test --locked -p droidpilot-desktop --features window-tests linux_system_file_clipboard -- --ignored --test-threads=1
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET DROIDPILOT_TEST_HOST_CLIPBOARD=1 xvfb-run -a cargo test --locked -p droidpilot-desktop --features window-tests --test host_clipboard
+      - run: cargo build --release --locked -p droidpilot-desktop
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Get-Item target/release/droidpilot-desktop.exe
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($exe.VersionInfo.ProductVersion -ne $version) { throw 'Wrong EXE version' }
+          New-Item -ItemType Directory -Force target/packages | Out-Null
+          Copy-Item $exe.FullName target/packages/
+      - if: runner.os != 'Windows'
+        run: sh desktop/package-unix.sh target/release/droidpilot-desktop
+      - if: runner.os == 'Linux'
+        run: |
+          test "$(dpkg-deb -f target/packages/*.deb Architecture)" = "$(dpkg --print-architecture)"
+          sudo apt-get install -y ./target/packages/*.deb
+          cmp target/release/droidpilot-desktop /usr/bin/droidpilot-desktop
+          xvfb-run -a sh desktop/tests/installed-linux.sh
+      - if: runner.os == 'macOS'
+        run: |
+          ditto -x -k target/packages/*.app.zip "$RUNNER_TEMP/native-check"
+          app="$RUNNER_TEMP/native-check/DroidPilot.app"
+          lipo "$app/Contents/MacOS/droidpilot-desktop" -verify_arch "$(uname -m)"
+          codesign --verify --strict "$app"
+          codesign --verify --strict src-tauri/binaries/macos/adb
+          swift desktop/tests/installed-macos.swift "$app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DroidPilot-${{ runner.os }}-${{ runner.arch }}
+          path: target/packages/*
+          if-no-files-found: error
+
+  classic:
+    if: ${{ !inputs.release }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build:web
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
+      - if: runner.os == 'Linux'
+        run: |
+          export CHROME_BIN="$(command -v google-chrome)"
+          test -x "$CHROME_BIN"
+          node --test tests/deviceWorkspace.browser.mjs

@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watchEffect } from "vue";
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from "vue";
 import { storeToRefs } from "pinia";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { WorkspaceEvents, WorkspaceView, ScrcpyFramePayload, ScrcpyStatusPayload, TerminalOutputPayload, TerminalExitPayload, TransferProgressPayload } from "../composables/workspaceEvents";
 import { downloadDir, homeDir } from "@tauri-apps/api/path";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -17,7 +16,9 @@ import "@file-viewer/vue3/dist/file-viewer3.css";
 import { useAdbStore } from "../stores/adb";
 import { appShortcutDefinitions, appShortcutKeyParts, defaultAppShortcutMap, normalizeAppShortcutMap, type AppShortcut } from "../config/appShortcuts";
 import { useI18n } from "../i18n";
+import { useConfirmation } from "../composables/useConfirmation";
 import { formatBytes, formatEntrySize } from "../utils/fileEntryFormat";
+import { deviceCaptureName } from "../utils/deviceRoster";
 import { fileExtension, filePreviewToolbarPosition, isFileViewerSearchPath, isImagePreviewPath, isPdfPreviewPath, isPreviewablePath, isTextPreviewPath, isVideoPreviewPath, shouldConfirmLargeFileViewerPreview } from "../utils/filePreview";
 import { clampSplitPanePercent, splitPaneGridTemplateColumns } from "../utils/splitPane";
 import SettingsPage from "./SettingsPage.vue";
@@ -48,22 +49,6 @@ interface ScrcpyStartResult {
   version: string;
 }
 
-interface ScrcpyFramePayload {
-  sessionId: number;
-  pts: number;
-  keyFrame: boolean;
-  config: boolean;
-  data: string;
-  width?: number;
-  height?: number;
-}
-
-interface ScrcpyStatusPayload {
-  sessionId: number;
-  status: string;
-  message: string;
-}
-
 interface RemoteEntry {
   name: string;
   path: string;
@@ -78,6 +63,12 @@ interface LocalEntry {
   isDir: boolean;
   sizeBytes?: number | null;
   createdAtMs?: number | null;
+}
+
+interface LocalDirectory {
+  path: string;
+  parentPath: string | null;
+  entries: LocalEntry[];
 }
 
 type TransferEntryScope = "local" | "remote";
@@ -106,16 +97,6 @@ interface TransferContextMenuItem {
   icon: TransferToolIconName;
   disabled: boolean;
   danger?: boolean;
-}
-
-interface TransferProgressPayload {
-  direction: "push" | "pull";
-  localPath: string;
-  remotePath: string;
-  percent: number | null;
-  message: string;
-  done: boolean;
-  success: boolean | null;
 }
 
 interface DeleteResult {
@@ -150,23 +131,11 @@ interface TerminalSpawnResult {
   shell: string;
 }
 
-interface TerminalOutputPayload {
-  sessionId: number;
-  dataBase64: string;
-}
-
-interface TerminalExitPayload {
-  sessionId: number;
-  code: number | null;
-  message: string;
-}
-
 interface DeviceScreenshotResult {
   dataBase64: string;
 }
 
 type MirrorState = "idle" | "starting" | "running" | "stopping" | "error";
-type DeleteConfirmTarget = { scope: "local" | "remote"; path: string } | null;
 type QuickCommandGroup = "common" | "device" | "screen" | "media";
 type QuickCommandItem = { label: string; command: string; desc: string; group: QuickCommandGroup; tag?: string };
 type TouchPoint = { x: number; y: number };
@@ -202,6 +171,7 @@ interface MirrorTab {
   latestConfigPacket: Uint8Array | null;
   pendingConfigPacket: Uint8Array | null;
   activePointers: Map<number, number>;
+  touchPositions: Map<number, TouchPoint>;
   syntheticPinch: SyntheticTouchGesture;
   syntheticPan: SyntheticPanGesture;
   lastMoveAt: Map<number, number>;
@@ -293,11 +263,20 @@ type MirrorToolbarAction =
   | "settings";
 
 const adbStore = useAdbStore();
+const props = defineProps<{ serial: string; events: WorkspaceEvents; comparing: boolean }>();
+const emit = defineEmits<{ view: [view: WorkspaceView] }>();
+const workspaceSerial = props.serial;
+const focused = computed(() => adbStore.selectedSerial === workspaceSerial);
+const deviceOnline = computed(() => adbStore.devices.some(device => device.serial === workspaceSerial && device.status === "device"));
+const transferRunning = computed(() => Boolean(workspaceSerial && adbStore.transferOwner === workspaceSerial));
+const workspaceRoot = ref<HTMLElement | null>(null);
+let disposed = false;
+let localBrowseRequest = 0;
+let remoteBrowseRequest = 0;
 const { t } = useI18n();
+const confirm = useConfirmation();
 const adbStoreRefs = storeToRefs(adbStore);
 const {
-  selectedSerial,
-  transferRunning,
   defaultLocalDir,
   screenshotMode,
   screenshotSource,
@@ -317,12 +296,14 @@ const recordingMirrorTabId = ref<number | null>(null);
 const savingLocalRecording = ref(false);
 const recordingElapsedSeconds = ref(0);
 const defaultDeviceRoot = "/storage/emulated/0/";
-const localDrivesRoot = "__DROIDPILOT_WINDOWS_DRIVES__";
+const localDrivesRoot = "__DROIDPILOT_VOLUMES__";
 const remoteBrowserPath = ref(defaultDeviceRoot);
 const remoteEntries = ref<RemoteEntry[]>([]);
 const browsingRemote = ref(false);
 const remoteBrowseError = ref("");
 const localBrowserPath = ref("");
+const localParentPath = ref<string | null>(null);
+let localVolume: string | null = null;
 const localEntries = ref<LocalEntry[]>([]);
 const browsingLocal = ref(false);
 const localBrowseError = ref("");
@@ -343,7 +324,6 @@ const fileDropMessage = ref("");
 const copyDirection = ref<"push" | "pull" | "install" | null>(null);
 const copyProgressPercent = ref<number | null>(null);
 const copyProgressMessage = ref("");
-const deleteConfirmTarget = ref<DeleteConfirmTarget>(null);
 const textPreviewOpen = ref(false);
 const textPreviewSource = ref<TextPreviewSource>("local");
 const textPreviewMeta = ref<TextPreviewMeta | null>(null);
@@ -379,18 +359,6 @@ const activeWorkspaceTabKey = ref("");
 const workspaceTabOrder = ref<string[]>([]);
 const mirrorTabs = ref<MirrorTab[]>([]);
 
-let unlistenFrame: UnlistenFn | null = null;
-let unlistenStatus: UnlistenFn | null = null;
-let unlistenClipboard: UnlistenFn | null = null;
-let clipboardWriteQueue = Promise.resolve();
-let unlistenTransferProgress: UnlistenFn | null = null;
-let unlistenTerminalOutput: UnlistenFn | null = null;
-let unlistenTerminalExit: UnlistenFn | null = null;
-let unlistenFileDrop: UnlistenFn | null = null;
-let resolveMirrorEventListenersReady: (() => void) | null = null;
-let mirrorEventListenersReady = new Promise<void>((resolve) => {
-  resolveMirrorEventListenersReady = resolve;
-});
 let fileViewerCacheSummaryObserver: MutationObserver | null = null;
 let fileViewerCacheSummarySyncTimer: number | null = null;
 let pdfJsModulePromise: Promise<PdfJsModule> | null = null;
@@ -420,6 +388,7 @@ const imageEditorCanvases = new Map<string, HTMLCanvasElement>();
 const pendingScrcpyFrames = new Map<number, ScrcpyFramePayload[]>();
 const pendingScrcpyStatuses = new Map<number, ScrcpyStatusPayload>();
 const mirrorFirstFrameTimers = new Map<number, number>();
+const hiddenFrames = new Map<number, VideoFrame>();
 const MIRROR_START_TIMEOUT_MS = 32_000;
 const MIRROR_AUTO_RESTART_DELAY_MS = 5_000;
 const MAX_PENDING_SCRCPY_FRAMES = 360;
@@ -433,15 +402,11 @@ function mirrorDebug(_event: string, _details?: unknown) {
 function mirrorWarn(_event: string, _details?: unknown) {
 }
 
-async function ensureMirrorEventListenersReady() {
-  await mirrorEventListenersReady;
-}
-
 function createMirrorTab(id = nextMirrorTabId++): MirrorTab {
   return {
     id,
     title: `投屏 ${id}`,
-    serial: "",
+    serial: workspaceSerial,
     state: "idle",
     statusText: "等待启动",
     startToken: 0,
@@ -458,6 +423,7 @@ function createMirrorTab(id = nextMirrorTabId++): MirrorTab {
     latestConfigPacket: null,
     pendingConfigPacket: null,
     activePointers: new Map(),
+    touchPositions: new Map(),
     syntheticPinch: {
       active: false,
       center: { x: 0, y: 0 },
@@ -552,23 +518,21 @@ const state = computed(() => activeMirrorTab.value?.state || "idle");
 const atSdcardRoot = computed(() => remoteBrowserPath.value === defaultDeviceRoot);
 const atLocalDrivesRoot = computed(() => localBrowserPath.value === localDrivesRoot);
 const localBrowserPathLabel = computed(() => atLocalDrivesRoot.value ? "此电脑" : (localBrowserPath.value || "系统目录"));
-const canGoLocalParent = computed(() => {
-  return Boolean(parentLocalPath(localBrowserPath.value));
-});
+const canGoLocalParent = computed(() => Boolean(localParentPath.value));
 const sortedLocalEntries = computed(() => sortTransferEntries(localEntries.value, localEntrySort.value));
 const sortedRemoteEntries = computed(() => sortTransferEntries(remoteEntries.value, remoteEntrySort.value));
 const selectedLocalEntry = computed(() => localEntries.value.find((entry) => entry.path === selectedLocalPath.value) || null);
-const canCopyLocalToRemote = computed(() => Boolean(selectedLocalPath.value && selectedSerial.value && !isWindowsDrivePath(selectedLocalPath.value) && !quickBusy.value));
-const canCopyRemoteToLocal = computed(() => Boolean(selectedRemotePath.value && localBrowserPath.value && !atLocalDrivesRoot.value && !quickBusy.value));
-const canInstallSelectedApk = computed(() => {
-  return Boolean(selectedSerial.value && selectedLocalPath.value && !selectedLocalEntry.value?.isDir && isApkPath(selectedLocalPath.value) && !quickBusy.value);
-});
-const canDeleteLocal = computed(() => Boolean(selectedLocalPath.value && !isWindowsDrivePath(selectedLocalPath.value) && !quickBusy.value && !browsingLocal.value));
-const canDeleteRemote = computed(() => Boolean(selectedRemotePath.value && selectedSerial.value && !quickBusy.value && !browsingRemote.value));
-const deleteConfirmTitle = computed(() => (deleteConfirmTarget.value?.scope === "local" ? "删除本地项目" : "删除设备项目"));
-const canPreviewSelectedLocalText = computed(() => Boolean(selectedLocalPath.value && !selectedLocalEntry.value?.isDir && isPreviewablePath(selectedLocalPath.value)));
 const selectedRemoteEntry = computed(() => remoteEntries.value.find((entry) => entry.path === selectedRemotePath.value) || null);
-const canPreviewSelectedRemoteText = computed(() => Boolean(selectedRemotePath.value && selectedSerial.value && !selectedRemoteEntry.value?.isDir && isPreviewablePath(selectedRemotePath.value)));
+const transferReady = computed(() => deviceOnline.value && !quickBusy.value && !browsingLocal.value && !browsingRemote.value);
+const canCopyLocalToRemote = computed(() => Boolean(transferReady.value && selectedLocalEntry.value && !atLocalDrivesRoot.value));
+const canCopyRemoteToLocal = computed(() => Boolean(transferReady.value && selectedRemoteEntry.value && localBrowserPath.value && !atLocalDrivesRoot.value));
+const canInstallSelectedApk = computed(() => {
+  return Boolean(deviceOnline.value && selectedLocalPath.value && !selectedLocalEntry.value?.isDir && isApkPath(selectedLocalPath.value) && !quickBusy.value);
+});
+const canDeleteLocal = computed(() => Boolean(selectedLocalPath.value && !atLocalDrivesRoot.value && !quickBusy.value && !browsingLocal.value));
+const canDeleteRemote = computed(() => Boolean(selectedRemoteEntry.value && deviceOnline.value && !quickBusy.value && !browsingRemote.value));
+const canPreviewSelectedLocalText = computed(() => Boolean(selectedLocalPath.value && !selectedLocalEntry.value?.isDir && isPreviewablePath(selectedLocalPath.value)));
+const canPreviewSelectedRemoteText = computed(() => Boolean(selectedRemoteEntry.value && deviceOnline.value && !selectedRemoteEntry.value.isDir && isPreviewablePath(selectedRemotePath.value)));
 const transferPaneGridStyle = computed<Record<string, string>>(() => ({
   "--transfer-pane-columns": splitPaneGridTemplateColumns(
     transferPaneSplitPercent.value,
@@ -590,14 +554,14 @@ const transferContextMenuItems = computed<TransferContextMenuItem[]>(() => {
 
   if (menu.scope === "local") {
     return [
-      { action: "copyToDevice" as const, label: "传到设备", icon: "copyToDevice" as const, disabled: !canCopyLocalToRemote.value },
+      { action: "copyToDevice" as const, label: t("files.transfer"), icon: "copyToDevice" as const, disabled: !canCopyLocalToRemote.value },
       { action: "install" as const, label: "安装 APK", icon: "apk" as const, disabled: !canInstallSelectedApk.value },
       ...common,
     ];
   }
 
   return [
-    { action: "copyToComputer" as const, label: "传到电脑", icon: "copyToComputer" as const, disabled: !canCopyRemoteToLocal.value },
+    { action: "copyToComputer" as const, label: t("files.transfer"), icon: "copyToComputer" as const, disabled: !canCopyRemoteToLocal.value },
     ...common,
   ];
 });
@@ -860,7 +824,7 @@ const canRecordActiveMirror = computed(() => {
 });
 const canSendKeysActiveMirror = computed(() => {
   const tab = activeMirrorTab.value;
-  return Boolean(tab?.session && tab.state === "running" && !tab.autoRestarting);
+  return Boolean(focused.value && deviceOnline.value && isActiveWorkspaceMirror.value && tab?.session && tab.state === "running" && !tab.autoRestarting);
 });
 const canScreenshotActiveMirror = computed(() => {
   const tab = activeMirrorTab.value;
@@ -877,10 +841,12 @@ const canScreenshotActiveMirror = computed(() => {
 const mirrorToggleDisabled = computed(() => isActiveWorkspaceMirror.value && (state.value === "stopping" || activeMirrorAutoRestarting.value));
 const mirrorToggleDanger = computed(() => isActiveWorkspaceMirror.value && !activeMirrorAutoRestarting.value && (state.value === "starting" || state.value === "running" || state.value === "error"));
 function emitMirrorToolbarState() {
+  if (!focused.value || disposed) return;
   window.dispatchEvent(
     new CustomEvent("droidpilot:mirror-toolbar-state", {
       detail: {
-        canUseMirrorControls: true,
+        serial: workspaceSerial,
+        canUseMirrorControls: deviceOnline.value,
         canSendKeys: canSendKeysActiveMirror.value,
         mirrorToggleDanger: mirrorToggleDanger.value,
         mirrorToggleDisabled: mirrorToggleDisabled.value,
@@ -913,10 +879,10 @@ function screenPlaceholderFor(tab: MirrorTab) {
     };
   }
 
-  if (!selectedSerial.value) {
+  if (!deviceOnline.value) {
     return {
-      title: t("mirror.selectDevice"),
-      message: t("mirror.selectDeviceMessage"),
+      title: workspaceSerial || t("mirror.selectDevice"),
+      message: t(workspaceSerial ? "workspace.offlineHelp" : "mirror.selectDeviceMessage"),
     };
   }
 
@@ -1005,8 +971,7 @@ function stopRecordingForMirror(tab: MirrorTab) {
 }
 
 function adbTerminalCommand(args: string) {
-  const serial = selectedSerial.value.trim();
-  return serial ? `adb -s ${serial} ${args}` : `adb ${args}`;
+  return `adb ${args}`;
 }
 
 const fileEntryDateFormatter = new Intl.DateTimeFormat(undefined, {
@@ -1090,20 +1055,20 @@ function fileEntrySortButtonLabel(sort: FileEntrySortState, key: FileEntrySortKe
 }
 
 function requireSelectedDevice() {
-  if (selectedSerial.value) {
+  if (deviceOnline.value && !disposed) {
     return true;
   }
-  adbStore.setNotice("error", "请先选择设备");
+  adbStore.setNotice("error", workspaceSerial ? `${workspaceSerial} · ${t("workspace.offlineHelp")}` : t("app.noDevice"));
   return false;
 }
 
 function isApkPath(path: string) {
-  return path.trim().toLowerCase().endsWith(".apk");
+  return path.toLowerCase().endsWith(".apk");
 }
 
 function localPathDisplayName(path: string) {
-  const normalized = path.trim().replace(/[\\/]+$/, "");
-  return normalized.split(/[\\/]/).pop() || normalized || "拖入项目";
+  const separators = path.startsWith("/") ? /\/+/ : /[\\/]+/;
+  return path.split(separators).filter(Boolean).pop() || path || "拖入项目";
 }
 
 function normalizeRemoteDropTargetPath() {
@@ -1158,14 +1123,14 @@ function fileEntryIconName(entry: TransferEntry): FileEntryIconName {
 
 async function ensureDownloadLocalDir() {
   if (defaultLocalDir.value.trim()) {
-    return defaultLocalDir.value.trim();
+    return defaultLocalDir.value;
   }
 
   try {
     const dir = await downloadDir();
     if (dir && dir.trim()) {
       adbStore.setDefaultLocalDir(dir);
-      return dir.trim();
+      return dir;
     }
   } catch {
     // Keep the manual settings page flow if the system directory is unavailable.
@@ -2099,6 +2064,7 @@ function renderImageEditor(editor: ImageEditorTab) {
 
 async function openScreenshotEditor(dataUrl: string, source: "native" | "mirror") {
   const image = await loadImage(dataUrl);
+  if (disposed) return;
   const id = nextImageEditorTabId++;
   const editor: ImageEditorTab = {
     id,
@@ -2533,7 +2499,7 @@ function cancelImageEditorPolyline(editor: ImageEditorTab) {
 
 function focusImageEditorTextInput(editor: ImageEditorTab) {
   void nextTick(() => {
-    const input = document.querySelector<HTMLTextAreaElement>(`[data-editor-text-input="${editor.key}"]`);
+    const input = workspaceRoot.value?.querySelector<HTMLTextAreaElement>(`[data-editor-text-input="${editor.key}"]`);
     input?.focus();
     input?.select();
     if (input) {
@@ -2800,7 +2766,7 @@ async function saveImageEditor(editor: ImageEditorTab) {
     const dataBase64 = await blobToBase64(blob);
     const result = await invoke<AdbExecResult>("save_local_screenshot", {
       localDir: shouldSave ? localDir : null,
-      fileName: editor.source === "mirror" ? "droidpilot_mirror.png" : "droidpilot_screen.png",
+      fileName: deviceCaptureName(workspaceSerial, editor.source === "mirror" ? "mirror" : "screen", "png"),
       dataBase64,
       copyToClipboard: shouldCopy,
     });
@@ -3085,6 +3051,7 @@ function pendingFramesForInitialDecode(frames: ScrcpyFramePayload[]) {
 }
 
 function clearPendingScrcpySession(sessionId: number) {
+  props.events.mirrors.delete(sessionId);
   const pendingFrames = pendingScrcpyFrames.get(sessionId)?.length || 0;
   const hadStatus = pendingScrcpyStatuses.has(sessionId);
   if (pendingFrames || hadStatus) {
@@ -3109,11 +3076,11 @@ function clearMirrorFirstFrameWatch(tab: MirrorTab) {
 }
 
 function isCurrentMirrorStart(tab: MirrorTab, token: number) {
-  return tab.startToken === token && tab.state === "starting" && mirrorTabs.value.some((item) => item.id === tab.id);
+  return tab.state === "starting" && isMirrorStartAlive(tab, token);
 }
 
 function isMirrorStartAlive(tab: MirrorTab, token: number) {
-  return tab.startToken === token && mirrorTabs.value.some((item) => item.id === tab.id);
+  return !disposed && deviceOnline.value && tab.startToken === token && mirrorTabs.value.some((item) => item.id === tab.id);
 }
 
 async function stopLateMirrorSession(result: ScrcpyStartResult) {
@@ -3313,6 +3280,8 @@ async function closeMirrorTab(tab: MirrorTab) {
 }
 
 function closeDecoder(tab: MirrorTab) {
+  hiddenFrames.get(tab.id)?.close();
+  hiddenFrames.delete(tab.id);
   if (tab.decoder) {
     try {
       tab.decoder.close();
@@ -3337,6 +3306,33 @@ function resetDecoder(tab: MirrorTab, message: string) {
   clearMirrorFirstFrameWatch(tab);
   closeDecoder(tab);
   setState(tab, "error", message);
+}
+
+function needsLiveCanvas(tab: MirrorTab) {
+  return ((focused.value || props.comparing) && activeWorkspaceTabKey.value === mirrorTabKey(tab.id))
+    || (recording.value && recordingMirrorTabId.value === tab.id);
+}
+
+function paintFrame(tab: MirrorTab, frame: VideoFrame) {
+  try {
+    const canvas = tab.canvas;
+    if (!canvas) return;
+    if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+      canvas.width = frame.displayWidth;
+      canvas.height = frame.displayHeight;
+    }
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    context.drawImage(frame, 0, 0, canvas.width, canvas.height);
+    tab.decodedFrames++;
+    if (!tab.decoderReady) {
+      tab.decoderReady = true;
+      clearMirrorFirstFrameWatch(tab);
+      syncMirrorToolbarState();
+    }
+  } finally {
+    frame.close();
+  }
 }
 
 function ensureDecoder(tab: MirrorTab) {
@@ -3394,46 +3390,10 @@ function ensureDecoder(tab: MirrorTab) {
         frame.close();
         return;
       }
-      const canvas = tab.canvas;
-      if (!canvas) {
-        mirrorWarn("decoder-output-no-canvas", {
-          tabId: tab.id,
-          sessionId: decoderSessionId,
-          token: decoderStartToken,
-          state: tab.state,
-        });
-        frame.close();
-        return;
-      }
-
-      if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
-        canvas.width = frame.displayWidth;
-        canvas.height = frame.displayHeight;
-      }
-
-      const context = canvas.getContext("2d");
-      if (!context) {
-        mirrorWarn("decoder-output-no-context", { tabId: tab.id, sessionId: decoderSessionId });
-        frame.close();
-        return;
-      }
-      context.drawImage(frame, 0, 0, canvas.width, canvas.height);
-      frame.close();
-      tab.decodedFrames++;
-      if (tab.decodedFrames === 1) {
-        tab.decoderReady = true;
-        syncMirrorToolbarState();
-        mirrorDebug("first-frame-decoded", {
-          tabId: tab.id,
-          sessionId: decoderSessionId,
-          token: decoderStartToken,
-          width: canvas.width,
-          height: canvas.height,
-          canvas: canvasDebugInfo(tab),
-          droppedFrames: tab.droppedFrames,
-        });
-        clearMirrorFirstFrameWatch(tab);
-      }
+      hiddenFrames.get(tab.id)?.close();
+      hiddenFrames.delete(tab.id);
+      if (tab.decoderReady && !needsLiveCanvas(tab)) hiddenFrames.set(tab.id, frame);
+      else paintFrame(tab, frame);
     },
     error: (error: Error) => {
       if (tab.session?.sessionId !== decoderSessionId || tab.startToken !== decoderStartToken) {
@@ -3621,6 +3581,7 @@ function handleStatus(payload: ScrcpyStatusPayload) {
     return;
   }
   if (payload.status === "stopped") {
+    clearPendingScrcpySession(payload.sessionId);
     clearMirrorFirstFrameWatch(tab);
     stopRecordingForMirror(tab);
     tab.autoRestarting = false;
@@ -3633,6 +3594,7 @@ function handleStatus(payload: ScrcpyStatusPayload) {
     return;
   }
   if (payload.status === "error") {
+    clearPendingScrcpySession(payload.sessionId);
     clearMirrorFirstFrameWatch(tab);
     stopRecordingForMirror(tab);
     tab.autoRestarting = false;
@@ -3752,7 +3714,7 @@ async function restartMirrorOnceAfterDelay(tab: MirrorTab, startToken: number, s
     mirrorWarn("auto-restart-stop-failed", { tabId: tab.id, sessionId, error: String(error) });
   }
 
-  if (tab.startToken !== startToken || tab.state !== "starting") {
+  if (!isCurrentMirrorStart(tab, startToken)) {
     tab.autoRestarting = false;
     syncMirrorToolbarState();
     return;
@@ -3769,8 +3731,7 @@ async function startMirror(tab = activeMirrorTab.value, options: { keepRecoveryC
   if (tab.state === "starting") {
     return;
   }
-  if (!selectedSerial.value) {
-    adbStore.setNotice("error", "启动投屏前请先选择设备");
+  if (!requireSelectedDevice()) {
     return;
   }
 
@@ -3787,15 +3748,19 @@ async function startMirror(tab = activeMirrorTab.value, options: { keepRecoveryC
   tab.session = null;
   tab.latestConfigPacket = null;
   tab.pendingConfigPacket = null;
-  tab.serial = selectedSerial.value;
-  tab.title = selectedSerial.value;
+  tab.title = tab.serial;
   setState(tab, "starting", "正在启动 scrcpy server...");
   await waitForMirrorCanvas(tab, startToken);
   if (!isCurrentMirrorStart(tab, startToken)) {
     mirrorWarn("start-aborted-before-render", { tabId: tab.id, token: startToken, state: tab.state });
     return;
   }
-  await ensureMirrorEventListenersReady();
+  try {
+    await props.events.start();
+  } catch (error) {
+    if (isCurrentMirrorStart(tab, startToken)) setState(tab, "error", String(error));
+    return;
+  }
   if (!isCurrentMirrorStart(tab, startToken)) {
     mirrorWarn("start-aborted-before-invoke", { tabId: tab.id, token: startToken, state: tab.state });
     return;
@@ -3803,7 +3768,7 @@ async function startMirror(tab = activeMirrorTab.value, options: { keepRecoveryC
   mirrorDebug("start-request", {
     tabId: tab.id,
     token: startToken,
-    serial: selectedSerial.value,
+    serial: tab.serial,
     bitRate: mirrorBitRateMbps.value * 1_000_000,
     maxFps: mirrorMaxFps.value,
     recoveryCount: tab.startRecoveryCount,
@@ -3817,7 +3782,7 @@ async function startMirror(tab = activeMirrorTab.value, options: { keepRecoveryC
     mirrorWarn("start-timeout", {
       tabId: tab.id,
       token: startToken,
-      serial: selectedSerial.value,
+      serial: tab.serial,
       timeoutMs: MIRROR_START_TIMEOUT_MS,
     });
     tab.startToken = nextMirrorStartToken++;
@@ -3829,7 +3794,7 @@ async function startMirror(tab = activeMirrorTab.value, options: { keepRecoveryC
   try {
     const result = await invoke<ScrcpyStartResult>("start_scrcpy_mirror", {
       request: {
-        serial: selectedSerial.value,
+        serial: tab.serial,
         videoBitRate: mirrorBitRateMbps.value * 1_000_000,
         maxFps: mirrorMaxFps.value,
       },
@@ -3849,7 +3814,18 @@ async function startMirror(tab = activeMirrorTab.value, options: { keepRecoveryC
       height: result.height,
       version: result.version,
     });
+    if (result.serial !== tab.serial) {
+      await stopLateMirrorSession(result);
+      throw new Error(t("workspace.wrongDevice"));
+    }
     tab.session = result;
+    props.events.mirrors.set(result.sessionId, {
+      frame: handleFrame, status: handleStatus,
+      acceptsClipboard: sessionId => canSendKeysActiveMirror.value && activeMirrorTab.value?.session?.sessionId === sessionId,
+      clipboard: async (_sessionId, text) => {
+        if (!await copyTextToClipboard(text)) adbStore.setNotice("error", "手机文本同步到电脑剪贴板失败");
+      },
+    });
     tab.title = result.deviceName || result.serial;
     tab.configuredCodec = "avc1.42E01F";
     tab.autoRestarting = false;
@@ -3919,6 +3895,7 @@ async function stopMirror(tab = activeMirrorTab.value) {
     adbStore.setNotice("error", String(error));
   } finally {
     clearPendingScrcpySession(sessionId);
+    if (tab.session?.sessionId !== sessionId) return;
     tab.session = null;
     tab.latestConfigPacket = null;
     tab.pendingConfigPacket = null;
@@ -4001,10 +3978,15 @@ function clampTouchPoint(tab: MirrorTab, point: TouchPoint): TouchPoint {
 }
 
 async function sendTouchPoint(tab: MirrorTab, action: "down" | "move" | "up", pointerId: number, point: TouchPoint) {
-  if (!tab.session || tab.state !== "running") {
+  if (!tab.session || tab.state !== "running" || (action !== "up" && (!canSendKeysActiveMirror.value || activeMirrorTab.value !== tab))) {
     return;
   }
   const clampedPoint = clampTouchPoint(tab, point);
+  if (action === "up") {
+    if (!tab.touchPositions.delete(pointerId)) return;
+  } else {
+    tab.touchPositions.set(pointerId, clampedPoint);
+  }
 
   await invoke("scrcpy_touch", {
     request: {
@@ -4100,6 +4082,10 @@ function scheduleSyntheticPinchFinish(tab: MirrorTab) {
 }
 
 function clearActiveTouches(tab: MirrorTab) {
+  for (const [pointerId, point] of tab.touchPositions) {
+    void sendTouchPoint(tab, "up", pointerId, point).catch(() => {});
+  }
+  tab.touchPositions.clear();
   tab.activePointers.clear();
   tab.lastMoveAt.clear();
   void finishSyntheticPinch(tab);
@@ -4151,6 +4137,7 @@ function moveSyntheticPan(tab: MirrorTab, event: PointerEvent) {
 }
 
 function onPointerDown(tab: MirrorTab, event: PointerEvent) {
+  if (!canSendKeysActiveMirror.value) return;
   if (event.pointerType === "mouse" && event.button !== 0) {
     return;
   }
@@ -4206,6 +4193,7 @@ function onPointerUp(tab: MirrorTab, event: PointerEvent) {
 }
 
 function onMirrorWheel(tab: MirrorTab, event: WheelEvent) {
+  if (!canSendKeysActiveMirror.value) return;
   if (!event.ctrlKey || !tab.session || tab.state !== "running" || tab.activePointers.size > 0) {
     return;
   }
@@ -4245,7 +4233,7 @@ function onMirrorWheel(tab: MirrorTab, event: WheelEvent) {
 
 async function sendKey(keycode: number) {
   const tab = activeMirrorTab.value;
-  if (!tab?.session || tab.state !== "running" || tab.autoRestarting) {
+  if (!canSendKeysActiveMirror.value || !tab?.session) {
     return;
   }
   try {
@@ -4260,7 +4248,7 @@ async function sendKey(keycode: number) {
 
 async function sendText(text: string) {
   const tab = activeMirrorTab.value;
-  if (!tab?.session || tab.state !== "running" || tab.autoRestarting || !text) {
+  if (!canSendKeysActiveMirror.value || !tab?.session || !text) {
     return;
   }
   try {
@@ -4281,7 +4269,7 @@ async function pickLocalBrowserDirectory() {
   });
 
   if (typeof selected === "string") {
-    await loadLocalEntries(selected);
+    await loadLocalEntries(selected, null);
   }
 }
 
@@ -4322,7 +4310,8 @@ function openSettingsPanel() {
 }
 
 function handleMirrorToolbarAction(event: Event) {
-  const action = (event as CustomEvent<MirrorToolbarAction>).detail;
+  const { action, serial } = (event as CustomEvent<{ action: MirrorToolbarAction; serial: string }>).detail;
+  if (!focused.value || disposed || serial !== workspaceSerial) return;
   switch (action) {
     case "toggleMirror":
       void toggleMirror();
@@ -4414,8 +4403,8 @@ async function ensureLocalBrowserPath() {
     return;
   }
 
-  const preferred = defaultLocalDir.value.trim();
-  if (preferred) {
+  const preferred = defaultLocalDir.value;
+  if (preferred.trim()) {
     await loadLocalEntries(preferred);
     return;
   }
@@ -4444,73 +4433,45 @@ async function ensureLocalBrowserPath() {
   await loadLocalEntries();
 }
 
-async function loadLocalEntries(path?: string) {
+async function loadLocalEntries(path?: string, volume = localVolume) {
   closeTransferContextMenu();
+  const request = ++localBrowseRequest;
+  selectedLocalPath.value = "";
   browsingLocal.value = true;
   localBrowseError.value = "";
 
   try {
-    const normalized = path?.trim() || localBrowserPath.value.trim();
-    localEntries.value = await invoke<LocalEntry[]>("list_local_entries", {
-      path: normalized || null,
+    const directory = await invoke<LocalDirectory>("list_local_entries", {
+      path: path || localBrowserPath.value || null,
     });
-    if (normalized) {
-      localBrowserPath.value = normalized;
-    } else if (localEntries.value[0]) {
-      const first = localEntries.value[0].path.replace(/[\\/][^\\/]+$/, "");
-      localBrowserPath.value = first || localBrowserPath.value;
-    }
+    if (request !== localBrowseRequest || disposed) return;
+    localVolume = directory.path === localDrivesRoot ? null : volume;
+    localBrowserPath.value = directory.path;
+    localParentPath.value = directory.path === localVolume ? localDrivesRoot : directory.parentPath;
+    localEntries.value = directory.entries;
     selectedLocalPath.value = "";
   } catch (error) {
+    if (request !== localBrowseRequest || disposed) return;
     localEntries.value = [];
     localBrowseError.value = String(error);
   } finally {
-    browsingLocal.value = false;
+    if (request === localBrowseRequest) browsingLocal.value = false;
   }
 }
 
 function goLocalParentDirectory() {
-  const parent = parentLocalPath(localBrowserPath.value);
-  if (!parent) {
+  if (localParentPath.value) {
+    void loadLocalEntries(localParentPath.value);
+  }
+}
+
+function clickFileEntry(scope: TransferEntryScope, entry: TransferEntry) {
+  if (scope === "local" && atLocalDrivesRoot.value && entry.isDir) {
+    void loadLocalEntries(entry.path, entry.path);
     return;
   }
-
-  void loadLocalEntries(parent);
-}
-
-function isWindowsDrivePath(path: string) {
-  return /^[A-Za-z]:[\\/]?$/.test(path.trim());
-}
-
-function parentLocalPath(path: string) {
-  const current = path.trim().replace(/[\\/]+$/, "");
-  if (!current) {
-    return "";
-  }
-  if (current === localDrivesRoot) {
-    return "";
-  }
-  if (/^[A-Za-z]:$/.test(current)) {
-    return localDrivesRoot;
-  }
-
-  const idx = Math.max(current.lastIndexOf("/"), current.lastIndexOf("\\"));
-  if (idx <= 0) {
-    return "";
-  }
-
-  if (/^[A-Za-z]:$/.test(current.slice(0, idx))) {
-    return `${current.slice(0, idx)}\\`;
-  }
-
-  return current.slice(0, idx);
-}
-
-function selectLocalEntry(entry: LocalEntry) {
-  selectedLocalPath.value = entry.path;
-  if (!isWindowsDrivePath(entry.path)) {
-    adbStore.setUploadLocalPath(entry.path);
-  }
+  const selection = scope === "local" ? selectedLocalPath : selectedRemotePath;
+  selection.value = selection.value === entry.path ? "" : entry.path;
 }
 
 function closeTransferContextMenu(event?: Event) {
@@ -4549,11 +4510,8 @@ function openTransferContextMenu(event: MouseEvent | KeyboardEvent, scope: Trans
   event.preventDefault();
   event.stopPropagation();
 
-  if (scope === "local") {
-    selectLocalEntry(entry as LocalEntry);
-  } else {
-    selectRemoteEntry(entry as RemoteEntry);
-  }
+  const selection = scope === "local" ? selectedLocalPath : selectedRemotePath;
+  selection.value = entry.path;
 
   const itemCount = scope === "local" ? 5 : 4;
   const anchor = transferContextMenuAnchor(event);
@@ -4711,16 +4669,13 @@ async function runTransferContextMenuAction(action: TransferMenuAction) {
       }
       break;
     case "delete":
-      if (menu.scope === "local") {
-        requestDeleteSelectedLocalEntry();
-      } else {
-        requestDeleteSelectedRemoteEntry();
-      }
+      await requestDeleteEntry(menu.scope);
       break;
   }
 }
 
 function handleTransferContextMenuKeydown(event: KeyboardEvent) {
+  if (!focused.value) return;
   if (event.key === "Escape" && transferContextMenu.value) {
     closeTransferContextMenu();
   }
@@ -4733,14 +4688,17 @@ function enterLocalDirectory(entry: LocalEntry) {
     }
     return;
   }
-  void loadLocalEntries(entry.path);
+  void loadLocalEntries(entry.path, atLocalDrivesRoot.value ? entry.path : localVolume);
 }
 
 async function loadRemoteEntries(path = remoteBrowserPath.value) {
   closeTransferContextMenu();
-  if (!selectedSerial.value) {
-    remoteEntries.value = [];
-    remoteBrowseError.value = "请先选择设备";
+  const request = ++remoteBrowseRequest;
+  selectedRemotePath.value = "";
+  remoteEntries.value = [];
+  if (!deviceOnline.value) {
+    browsingRemote.value = false;
+    remoteBrowseError.value = workspaceSerial ? t("workspace.offlineHelp") : t("app.noDevice");
     return;
   }
 
@@ -4749,16 +4707,18 @@ async function loadRemoteEntries(path = remoteBrowserPath.value) {
 
   try {
     const normalized = path.trim() || defaultDeviceRoot;
-    remoteEntries.value = await invoke<RemoteEntry[]>("list_sdcard_entries", {
-      serial: selectedSerial.value,
+    const entries = await invoke<RemoteEntry[]>("list_sdcard_entries", {
+      serial: workspaceSerial,
       path: normalized,
     });
+    if (request !== remoteBrowseRequest) return;
+    remoteEntries.value = entries;
     remoteBrowserPath.value = normalized.endsWith("/") ? normalized : `${normalized}/`;
   } catch (error) {
-    remoteEntries.value = [];
+    if (request !== remoteBrowseRequest) return;
     remoteBrowseError.value = String(error);
   } finally {
-    browsingRemote.value = false;
+    if (request === remoteBrowseRequest) browsingRemote.value = false;
   }
 }
 
@@ -4778,15 +4738,6 @@ function goParentDirectory() {
   void loadRemoteEntries(remoteBrowserPath.value);
 }
 
-function selectRemoteEntry(entry: RemoteEntry) {
-  selectedRemotePath.value = entry.path;
-  if (entry.isDir) {
-    adbStore.setDefaultDevicePath(entry.path);
-  } else {
-    adbStore.setDefaultDevicePath(entry.path);
-  }
-}
-
 function enterRemoteDirectory(entry: RemoteEntry) {
   if (!entry.isDir) {
     if (isPreviewablePath(entry.path)) {
@@ -4795,7 +4746,6 @@ function enterRemoteDirectory(entry: RemoteEntry) {
     return;
   }
   selectedRemotePath.value = "";
-  adbStore.setDefaultDevicePath(entry.path);
   void loadRemoteEntries(entry.path);
 }
 
@@ -5127,14 +5077,6 @@ async function searchPdfPreviewFallback(needle: string, direction: 1 | -1) {
   return createPdfFallbackSearchState(needle, matches, nextIndex);
 }
 
-function confirmLargeFileViewerPreview(meta: PreviewFileResult, source: TextPreviewSource) {
-  if (!shouldConfirmLargeFileViewerPreview("viewer", meta.sizeBytes)) {
-    return true;
-  }
-  const sourceLabel = source === "local" ? "系统文件" : "设备文件";
-  return window.confirm(`${sourceLabel} ${meta.name} 大小为 ${formatBytes(meta.sizeBytes)}，文件预览可能占用较多内存并需要等待加载。是否继续预览？`);
-}
-
 async function openTextPreview(source: TextPreviewSource, path: string) {
   if (source === "remote" && !requireSelectedDevice()) {
     return;
@@ -5143,20 +5085,37 @@ async function openTextPreview(source: TextPreviewSource, path: string) {
     adbStore.setNotice("info", "当前文件类型暂不支持预览");
     return;
   }
-  let viewerMeta: PreviewFileResult | null = null;
+  const requestId = ++textPreviewRequestId.value;
+  const isCurrent = () => !disposed && textPreviewRequestId.value === requestId && (source === "local" || deviceOnline.value);
+  const directory = source === "local" ? localBrowserPath : remoteBrowserPath;
+  const selection = source === "local" ? selectedLocalPath : selectedRemotePath;
+  const originalDirectory = directory.value;
+  const originalSelection = selection.value;
+  const canOpen = () => isCurrent() && focused.value && activeWorkspaceTabKey.value === "transfer"
+    && directory.value === originalDirectory && selection.value === originalSelection;
+  const readMetadata = () => source === "local"
+    ? invoke<TextPreviewMeta>("get_local_text_preview_meta", { path })
+    : invoke<TextPreviewMeta>("get_remote_text_preview_meta", { serial: workspaceSerial, path });
+  let viewerMeta: TextPreviewMeta | undefined;
+  let metadataError = "";
   try {
-    viewerMeta = source === "local"
-      ? await invoke<TextPreviewMeta>("get_local_text_preview_meta", { path })
-      : await invoke<TextPreviewMeta>("get_remote_text_preview_meta", { serial: selectedSerial.value, path });
-    if (!confirmLargeFileViewerPreview(viewerMeta, source)) {
-      return;
-    }
-  } catch {
-    viewerMeta = null;
+    viewerMeta = await readMetadata().catch(error => {
+      if (!canOpen()) throw error;
+      return readMetadata();
+    });
+  } catch (error) {
+    metadataError = String(error);
   }
-  const requestId = textPreviewRequestId.value + 1;
+  if (!canOpen()) return;
+  if (viewerMeta && shouldConfirmLargeFileViewerPreview("viewer", viewerMeta.sizeBytes)) {
+    const accepted = await confirm({
+      title: t("files.previewLarge"),
+      detail: t("files.previewDetail", { name: viewerMeta.name, size: formatBytes(viewerMeta.sizeBytes) }),
+      confirmLabel: t("common.preview"),
+    }, canOpen);
+    if (!accepted || !canOpen()) return;
+  }
   const wasOpen = textPreviewOpen.value;
-  textPreviewRequestId.value = requestId;
   textPreviewOpen.value = true;
   if (!wasOpen) {
     registerWorkspaceTab("text-preview");
@@ -5166,25 +5125,21 @@ async function openTextPreview(source: TextPreviewSource, path: string) {
   textPreviewSource.value = source;
   textPreviewMeta.value = null;
   resetTextPreviewState();
-  textPreviewLoading.value = true;
+  textPreviewLoading.value = Boolean(viewerMeta);
+  if (!viewerMeta) {
+    textPreviewError.value = metadataError;
+    return;
+  }
   try {
-    let result: PreviewFileResult;
-    if (source === "local") {
-      result = viewerMeta || await invoke<TextPreviewMeta>("get_local_text_preview_meta", { path });
-    } else {
-      if (!viewerMeta) {
-        viewerMeta = await invoke<TextPreviewMeta>("get_remote_text_preview_meta", { serial: selectedSerial.value, path });
-        if (!confirmLargeFileViewerPreview(viewerMeta, source)) {
-          closeTextPreview();
-          return;
-        }
-      }
+    let result: PreviewFileResult = viewerMeta;
+    if (source === "remote") {
       const localDir = await ensureDownloadLocalDir();
+      if (!isCurrent()) return;
       if (!localDir) {
         textPreviewLoading.value = false;
         return;
       }
-      result = await invoke<PreviewFileResult>("prepare_remote_preview_file", { serial: selectedSerial.value, path, localDir });
+      result = await invoke<PreviewFileResult>("prepare_remote_preview_file", { serial: workspaceSerial, path, localDir });
     }
     if (textPreviewRequestId.value !== requestId) {
       return;
@@ -5353,6 +5308,7 @@ function selectedTextPreviewText() {
 }
 
 function handleTextPreviewCopy(event: ClipboardEvent) {
+  if (!focused.value || disposed) return;
   const text = selectedTextPreviewText();
   if (!text || !event.clipboardData) {
     return;
@@ -5361,65 +5317,32 @@ function handleTextPreviewCopy(event: ClipboardEvent) {
   event.preventDefault();
 }
 
-function requestDeleteSelectedLocalEntry() {
-  const target = selectedLocalPath.value;
-  if (!target || quickBusy.value) {
-    return;
-  }
-  deleteConfirmTarget.value = { scope: "local", path: target };
-}
-
-async function deleteSelectedLocalEntry(target: string) {
+async function requestDeleteEntry(scope: TransferEntryScope) {
+  const local = scope === "local";
+  const selection = local ? selectedLocalEntry : selectedRemoteEntry;
+  const canDelete = local ? canDeleteLocal : canDeleteRemote;
+  const directory = local ? localBrowserPath : remoteBrowserPath;
+  const originalDirectory = directory.value;
+  const path = selection.value?.path;
+  if (!path) return;
+  const valid = () => !disposed && focused.value && activeWorkspaceTabKey.value === "transfer"
+    && canDelete.value && selection.value?.path === path && directory.value === originalDirectory;
+  const accepted = await confirm({
+    title: t(local ? "files.deleteLocal" : "files.deleteRemote"),
+    detail: [t("files.deleteDetail"), local ? "" : workspaceSerial, path].filter(Boolean).join("\n"),
+    confirmLabel: t("files.delete"), destructive: true,
+  }, valid);
+  if (!accepted || !valid()) return;
   try {
-    const result = await invoke<DeleteResult>("delete_local_entry", { path: target });
-    selectedLocalPath.value = "";
+    const result = local ? await invoke<DeleteResult>("delete_local_entry", { path })
+      : await invoke<DeleteResult>("delete_sdcard_entry", { serial: workspaceSerial, path });
     adbStore.setNotice(result.success ? "success" : "error", result.message);
-    await loadLocalEntries(localBrowserPath.value);
+    if (!disposed && directory.value === originalDirectory) {
+      if (local) await loadLocalEntries(originalDirectory);
+      else await loadRemoteEntries(originalDirectory);
+    }
   } catch (error) {
     adbStore.setNotice("error", String(error));
-  }
-}
-
-function requestDeleteSelectedRemoteEntry() {
-  if (!requireSelectedDevice() || quickBusy.value) {
-    return;
-  }
-  const target = selectedRemotePath.value;
-  if (!target) {
-    return;
-  }
-  deleteConfirmTarget.value = { scope: "remote", path: target };
-}
-
-async function deleteSelectedRemoteEntry(target: string) {
-  try {
-    const result = await invoke<DeleteResult>("delete_sdcard_entry", {
-      serial: selectedSerial.value,
-      path: target,
-    });
-    selectedRemotePath.value = "";
-    adbStore.setNotice(result.success ? "success" : "error", result.message);
-    await loadRemoteEntries(remoteBrowserPath.value);
-  } catch (error) {
-    adbStore.setNotice("error", String(error));
-  }
-}
-
-function cancelDeleteConfirm() {
-  deleteConfirmTarget.value = null;
-}
-
-async function confirmDeleteSelectedEntry() {
-  const target = deleteConfirmTarget.value;
-  if (!target || quickBusy.value) {
-    return;
-  }
-
-  deleteConfirmTarget.value = null;
-  if (target.scope === "local") {
-    await deleteSelectedLocalEntry(target.path);
-  } else {
-    await deleteSelectedRemoteEntry(target.path);
   }
 }
 
@@ -5430,8 +5353,9 @@ async function captureNativeScreenshot() {
 
   try {
     const result = await invoke<DeviceScreenshotResult>("capture_device_screenshot", {
-      serial: selectedSerial.value,
+      serial: workspaceSerial,
     });
+    if (disposed) return;
     await openScreenshotEditor(`data:image/png;base64,${result.dataBase64}`, "native");
   } catch (error) {
     adbStore.setNotice("error", String(error));
@@ -5468,7 +5392,7 @@ async function captureScreenshot() {
 }
 
 async function startRecording() {
-  if (quickBusy.value || recording.value || savingLocalRecording.value) {
+  if (!canSendKeysActiveMirror.value || quickBusy.value || recording.value || savingLocalRecording.value) {
     return;
   }
 
@@ -5483,8 +5407,9 @@ async function startRecording() {
     return;
   }
 
+  const sessionId = tab.session?.sessionId;
   const dir = await ensureDownloadLocalDir();
-  if (!dir) {
+  if (!dir || disposed || !canSendKeysActiveMirror.value || activeMirrorTab.value !== tab || tab.session?.sessionId !== sessionId || recording.value || !tab.canvas) {
     return;
   }
 
@@ -5525,7 +5450,7 @@ async function startRecording() {
       const ext = recordingExtension(finalMimeType);
       const result = await invoke<AdbExecResult>("save_local_recording", {
         localDir: dir,
-        fileName: `droidpilot_record.${ext}`,
+        fileName: deviceCaptureName(workspaceSerial, "record", ext),
         dataBase64,
       });
       adbStore.setNotice(result.success ? "success" : "error", result.stdout || result.stderr || "录屏已保存");
@@ -5575,6 +5500,7 @@ function resetInstallProgress() {
 }
 
 function handleTransferProgress(payload: TransferProgressPayload) {
+  if (payload.serial !== workspaceSerial) return;
   if (!copyDirection.value || copyDirection.value === "install" || payload.direction !== copyDirection.value) {
     return;
   }
@@ -5597,9 +5523,9 @@ async function installApkPath(apkPath: string) {
   }
 
   resetInstallProgress();
-  adbStore.setUploadLocalPath(apkPath);
-  await adbStore.quickInstallApk();
-  copyProgressMessage.value = transferRunning.value ? "正在安装" : "安装完成";
+  const success = await adbStore.quickInstallApk(workspaceSerial, apkPath);
+  copyProgressMessage.value = success ? "安装完成" : "安装未完成";
+  return success;
 }
 
 async function installSelectedApk() {
@@ -5620,12 +5546,11 @@ async function copyLocalPathToRemote(localPath: string, targetRemotePath: string
   }
 
   resetCopyProgress("push");
-  adbStore.setUploadLocalPath(localPath);
-  adbStore.setDefaultDevicePath(targetRemotePath);
-  await adbStore.runTransfer("push", localPath, targetRemotePath);
-  if (!transferRunning.value && reloadTarget) {
+  const success = await adbStore.runTransfer("push", localPath, targetRemotePath, workspaceSerial);
+  if (success && reloadTarget && !disposed && remoteBrowserPath.value === targetRemotePath && !browsingRemote.value) {
     await loadRemoteEntries(targetRemotePath);
   }
+  return success;
 }
 
 async function copyLocalToRemote() {
@@ -5655,12 +5580,11 @@ async function copyRemoteToLocal() {
     return;
   }
 
-  adbStore.setDefaultDevicePath(selectedRemotePath.value);
-  adbStore.setDefaultLocalDir(localBrowserPath.value);
   resetCopyProgress("pull");
-  await adbStore.runTransfer("pull", localBrowserPath.value, selectedRemotePath.value);
-  if (!transferRunning.value) {
-    await loadLocalEntries(localBrowserPath.value);
+  const directory = localBrowserPath.value;
+  const success = await adbStore.runTransfer("pull", directory, selectedRemotePath.value, workspaceSerial);
+  if (success && !disposed && localBrowserPath.value === directory && !browsingLocal.value) {
+    await loadLocalEntries(directory);
   }
 }
 
@@ -5682,7 +5606,7 @@ function clearFileDropHover() {
 }
 
 async function handleDroppedLocalPaths(paths: string[]) {
-  const localPaths = paths.map((path) => path.trim()).filter(Boolean);
+  const localPaths = paths.filter(Boolean);
   fileDropActive.value = false;
 
   if (fileDropBusy.value) {
@@ -5711,12 +5635,12 @@ async function handleDroppedLocalPaths(paths: string[]) {
   try {
     for (const apkPath of apkPaths) {
       fileDropMessage.value = `正在安装 ${localPathDisplayName(apkPath)}`;
-      await installApkPath(apkPath);
+      if (!await installApkPath(apkPath)) return;
     }
 
     for (const localPath of copyPaths) {
       fileDropMessage.value = `正在复制 ${localPathDisplayName(localPath)}`;
-      await copyLocalPathToRemote(localPath, targetRemotePath, false);
+      if (!await copyLocalPathToRemote(localPath, targetRemotePath, false)) return;
     }
 
     if (copyPaths.length > 0) {
@@ -5724,9 +5648,7 @@ async function handleDroppedLocalPaths(paths: string[]) {
       await loadRemoteEntries(targetRemotePath);
     }
 
-    if (adbStore.notice?.type !== "error") {
-      adbStore.setNotice("success", "拖拽文件处理完成");
-    }
+    adbStore.setNotice("success", `${workspaceSerial} · 拖拽文件处理完成`);
   } finally {
     fileDropBusy.value = false;
     fileDropActive.value = false;
@@ -5897,6 +5819,7 @@ function enqueueTerminalOutput(bytes: Uint8Array) {
 }
 
 function focusTerminalView() {
+  if (!focused.value || activeWorkspaceTabKey.value !== "terminal" || disposed) return;
   if (!terminal || !terminalPanelOpen.value || !terminalHostRef.value) {
     return;
   }
@@ -5920,15 +5843,19 @@ async function ensureTerminalStarted() {
     terminalFitAddon?.fit();
     const rows = terminal.rows;
     const cols = terminal.cols;
+    await props.events.start();
+    if (disposed || !terminalPanelOpen.value) return;
     const result = await invoke<TerminalSpawnResult>("terminal_spawn", {
+      serial: workspaceSerial || null,
       rows,
       cols,
     });
-    if (!terminal || !terminalPanelOpen.value) {
+    if (disposed || !terminal || !terminalPanelOpen.value) {
       await invoke("terminal_close", { sessionId: result.sessionId });
       return;
     }
     terminalSessionId.value = result.sessionId;
+    props.events.terminals.set(result.sessionId, { output: handleTerminalOutput, exit: handleTerminalExit });
     terminalShell.value = result.shell;
     await resizeTerminal();
     focusTerminalView();
@@ -5941,9 +5868,10 @@ async function ensureTerminalStarted() {
 }
 
 async function writeTerminalData(data: string) {
+  if (!focused.value || activeWorkspaceTabKey.value !== "terminal" || disposed) return;
   await ensureTerminalStarted();
   const sessionId = terminalSessionId.value;
-  if (!sessionId) {
+  if (!sessionId || !focused.value || activeWorkspaceTabKey.value !== "terminal" || disposed) {
     return;
   }
   try {
@@ -6031,6 +5959,7 @@ async function resizeTerminal() {
 
 async function closeTerminalSession() {
   const sessionId = terminalSessionId.value;
+  if (sessionId) props.events.terminals.delete(sessionId);
   terminalSessionId.value = null;
   terminalShell.value = "";
   resetTerminalOutputQueue();
@@ -6056,6 +5985,7 @@ function handleTerminalOutput(payload: TerminalOutputPayload) {
 }
 
 function handleTerminalExit(payload: TerminalExitPayload) {
+  props.events.terminals.delete(payload.sessionId);
   if (payload.sessionId !== terminalSessionId.value) {
     return;
   }
@@ -6159,6 +6089,8 @@ function isEditableKeyboardTarget(target: EventTarget | null) {
 }
 
 function canForwardMirrorKeyboardInput(event: KeyboardEvent) {
+  if (!canSendKeysActiveMirror.value) return false;
+  if (event.target instanceof HTMLElement && event.target.closest("button, [role='button']") && (event.key === "Enter" || event.key === " ")) return false;
   const tab = activeMirrorTab.value;
   return Boolean(
     isActiveWorkspaceMirror.value
@@ -6303,6 +6235,7 @@ function blurScreenshotToolbarFocusOnEscape(event: KeyboardEvent) {
 }
 
 function handleMirrorKeydown(event: KeyboardEvent) {
+  if (!focused.value || disposed) return;
   if (blurScreenshotToolbarFocusOnEscape(event)) {
     return;
   }
@@ -6344,6 +6277,58 @@ function handleMirrorKeydown(event: KeyboardEvent) {
   void copyPickerColorByShortcut();
 }
 
+watch([focused, () => props.comparing, activeWorkspaceTabKey], () => {
+  for (const tab of mirrorTabs.value) {
+    const frame = hiddenFrames.get(tab.id);
+    if (frame && needsLiveCanvas(tab)) {
+      hiddenFrames.delete(tab.id);
+      paintFrame(tab, frame);
+    }
+  }
+}, { flush: "post" });
+
+watch([focused, isActiveWorkspaceMirror], () => {
+  if (!focused.value || !isActiveWorkspaceMirror.value) {
+    for (const tab of mirrorTabs.value) clearActiveTouches(tab);
+  }
+  if (!focused.value) {
+    transferContextMenu.value = null;
+    clearFileDropHover();
+    stopTransferPaneResize();
+  } else if (activeWorkspaceTabKey.value === "terminal") {
+    void nextTick(focusTerminalView);
+  }
+}, { flush: "sync" });
+
+watch(deviceOnline, online => {
+  if (!online) {
+    ++remoteBrowseRequest;
+    selectedRemotePath.value = "";
+    remoteEntries.value = [];
+    browsingRemote.value = false;
+    remoteBrowseError.value = t("workspace.offlineHelp");
+    transferContextMenu.value = null;
+    if (textPreviewOpen.value && textPreviewSource.value === "remote") closeTextPreview();
+    for (const tab of mirrorTabs.value) {
+      if (tab.state === "starting" || (tab.session && tab.state !== "stopping")) void stopMirror(tab);
+    }
+  } else if (transferPanelOpen.value) {
+    void loadRemoteEntries();
+  }
+}, { flush: "sync" });
+
+watch(() => props.comparing, comparing => {
+  const tab = mirrorTabs.value.find(item => item.state === "running");
+  if (comparing && tab) activateMirrorTab(tab.id);
+});
+
+watch((): WorkspaceView => ({
+  mirroring: deviceOnline.value && mirrorTabs.value.some(tab => tab.state === "running"),
+  viewingMirror: isActiveWorkspaceMirror.value,
+  busy: recording.value || savingLocalRecording.value || fileDropBusy.value || transferRunning.value || imageEditorTabs.value.some(editor => editor.saving),
+  hasTools: workspaceTabs.value.length > 0,
+}), view => emit("view", view), { immediate: true });
+
 onMounted(async () => {
   window.addEventListener("droidpilot:mirror-toolbar-action", handleMirrorToolbarAction);
   window.addEventListener("keydown", handleMirrorKeydown);
@@ -6351,29 +6336,12 @@ onMounted(async () => {
   window.addEventListener("click", closeTransferContextMenu);
   window.addEventListener("keydown", handleTransferContextMenuKeydown);
   window.setTimeout(emitMirrorToolbarState, 0);
-  unlistenFrame = await listen<ScrcpyFramePayload>("scrcpy://frame", (event) => handleFrame(event.payload));
-  unlistenStatus = await listen<ScrcpyStatusPayload>("scrcpy://status", (event) => handleStatus(event.payload));
-  unlistenClipboard = await listen<{ sessionId: number; text: string }>("scrcpy://clipboard", (event) => {
-    const { sessionId, text } = event.payload;
-    // Only the selected device may replace the computer clipboard.
-    if (activeMirrorTab.value?.session?.sessionId !== sessionId) return;
-    clipboardWriteQueue = clipboardWriteQueue.then(async () => {
-      if (activeMirrorTab.value?.session?.sessionId !== sessionId) return;
-      if (!await copyTextToClipboard(text)) {
-        adbStore.setNotice("error", "手机文本同步到电脑剪贴板失败");
-      }
-    }).catch((error) => adbStore.setNotice("error", String(error)));
-  });
-  mirrorDebug("event-listeners-ready");
-  resolveMirrorEventListenersReady?.();
-  resolveMirrorEventListenersReady = null;
-  unlistenTransferProgress = await listen<TransferProgressPayload>("adb://transfer-progress", (event) =>
-    handleTransferProgress(event.payload),
-  );
-  unlistenTerminalOutput = await listen<TerminalOutputPayload>("terminal-output", (event) => handleTerminalOutput(event.payload));
-  unlistenTerminalExit = await listen<TerminalExitPayload>("terminal-exit", (event) => handleTerminalExit(event.payload));
-  unlistenFileDrop = await getCurrentWebview().onDragDropEvent((event) => {
-    const payload = event.payload;
+  props.events.devices.set(workspaceSerial, { progress: handleTransferProgress, drop(payload) {
+    if (props.comparing || !focused.value || !deviceOnline.value) {
+      clearFileDropHover();
+      if (payload.type === "drop") adbStore.setNotice("info", t(props.comparing ? "workspace.splitDrop" : "app.needAuthorizedDevice"));
+      return;
+    }
     if (payload.type === "enter") {
       updateFileDropHover(payload.paths);
       return;
@@ -6387,7 +6355,7 @@ onMounted(async () => {
       return;
     }
     clearFileDropHover();
-  });
+  } });
   if (!defaultLocalDir.value.trim()) {
     try {
       const dir = await downloadDir();
@@ -6401,19 +6369,16 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
+  remoteBrowseRequest++;
+  textPreviewRequestId.value++;
+  props.events.devices.delete(workspaceSerial);
   window.removeEventListener("droidpilot:mirror-toolbar-action", handleMirrorToolbarAction);
   window.removeEventListener("keydown", handleMirrorKeydown);
   window.removeEventListener("copy", handleTextPreviewCopy);
   window.removeEventListener("click", closeTransferContextMenu);
   window.removeEventListener("keydown", handleTransferContextMenuKeydown);
   stopTransferPaneResize();
-  unlistenFrame?.();
-  unlistenStatus?.();
-  unlistenClipboard?.();
-  unlistenTransferProgress?.();
-  unlistenTerminalOutput?.();
-  unlistenTerminalExit?.();
-  unlistenFileDrop?.();
   stopFileViewerCacheSummaryObserver();
   if (localMediaRecorder && localMediaRecorder.state !== "inactive") {
     stopRecordingTimer();
@@ -6424,7 +6389,7 @@ onBeforeUnmount(() => {
     clearMirrorFirstFrameWatch(tab);
     if (tab.session) {
       clearPendingScrcpySession(tab.session.sessionId);
-      void invoke("stop_scrcpy_mirror", { sessionId: tab.session.sessionId });
+      void invoke("stop_scrcpy_mirror", { sessionId: tab.session.sessionId }).catch(() => {});
     }
     closeDecoder(tab);
   }
@@ -6434,7 +6399,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="mirror-layout">
+  <div ref="workspaceRoot" class="mirror-layout">
     <div v-if="fileDropActive || fileDropBusy" class="mirror-file-drop-overlay" :class="{ busy: fileDropBusy }">
       <div class="mirror-file-drop-panel">
         <strong>{{ fileDropBusy ? "正在处理拖入文件" : "释放文件" }}</strong>
@@ -6473,6 +6438,11 @@ onBeforeUnmount(() => {
 
       <div class="mirror-screen-stack" :class="{ empty: workspaceTabs.length === 0 }">
         <section v-if="workspaceTabs.length === 0" class="mirror-empty-shortcuts" aria-label="快捷键">
+          <div class="workspace-welcome">
+            <strong>{{ workspaceSerial || t("app.noDevice") }}</strong>
+            <button v-if="deviceOnline" type="button" class="btn btn-primary" @click="toggleMirror">{{ t("mirror.startMirror") }}</button>
+            <span v-else>{{ t(workspaceSerial ? 'workspace.offlineHelp' : 'workspace.selectHelp') }}</span>
+          </div>
           <div v-for="shortcut in appShortcutDefinitions" :key="shortcut.action" class="mirror-empty-shortcut-row">
             <span>{{ t(`shortcuts.${shortcut.action}.home`) }}</span>
             <div class="mirror-empty-shortcut-keys" aria-hidden="true">
@@ -6736,7 +6706,7 @@ onBeforeUnmount(() => {
                     <path v-for="path in transferToolIconPaths.chooseFolder" :key="path" :d="path" />
                   </svg>
                 </button>
-                <button type="button" class="transfer-tool-btn" :disabled="!canCopyLocalToRemote" title="复制到对方（设备）" aria-label="复制到对方（设备）" @click="copyLocalToRemote">
+                <button type="button" class="transfer-tool-btn" :disabled="!canCopyLocalToRemote" :title="t('files.toDevice')" :aria-label="t('files.transfer')" @click="copyLocalToRemote">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path v-for="path in transferToolIconPaths.copyToDevice" :key="path" :d="path" />
                   </svg>
@@ -6756,7 +6726,7 @@ onBeforeUnmount(() => {
                     <path v-for="path in transferToolIconPaths.refresh" :key="path" :d="path" />
                   </svg>
                 </button>
-                <button type="button" class="transfer-tool-btn danger" :disabled="!canDeleteLocal" title="删除" aria-label="删除" @click="requestDeleteSelectedLocalEntry">
+                <button type="button" class="transfer-tool-btn danger" :disabled="!canDeleteLocal" :title="t('files.delete')" :aria-label="t('files.delete')" @click="requestDeleteEntry('local')">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path v-for="path in transferToolIconPaths.delete" :key="path" :d="path" />
                   </svg>
@@ -6832,8 +6802,10 @@ onBeforeUnmount(() => {
                 role="button"
                 tabindex="0"
                 :class="{ active: entry.path === selectedLocalPath }"
+                :aria-pressed="entry.path === selectedLocalPath"
                 :data-entry-path="entry.path"
-                @click="selectLocalEntry(entry)"
+                @click="clickFileEntry('local', entry)"
+                @keydown.space.prevent="clickFileEntry('local', entry)"
                 @dblclick="enterLocalDirectory(entry)"
                 @keydown.enter.prevent="enterLocalDirectory(entry)"
               >
@@ -6873,7 +6845,7 @@ onBeforeUnmount(() => {
             <div class="file-pane-head">
               <strong>设备目录</strong>
               <div class="file-pane-actions">
-                <button type="button" class="transfer-tool-btn" :disabled="!canCopyRemoteToLocal" title="复制到对方（电脑）" aria-label="复制到对方（电脑）" @click="copyRemoteToLocal">
+                <button type="button" class="transfer-tool-btn" :disabled="!canCopyRemoteToLocal" :title="t('files.toComputer')" :aria-label="t('files.transfer')" @click="copyRemoteToLocal">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path v-for="path in transferToolIconPaths.copyToComputer" :key="path" :d="path" />
                   </svg>
@@ -6888,7 +6860,7 @@ onBeforeUnmount(() => {
                     <path v-for="path in transferToolIconPaths.refresh" :key="path" :d="path" />
                   </svg>
                 </button>
-                <button type="button" class="transfer-tool-btn danger" :disabled="!canDeleteRemote" title="删除" aria-label="删除" @click="requestDeleteSelectedRemoteEntry">
+                <button type="button" class="transfer-tool-btn danger" :disabled="!canDeleteRemote" :title="t('files.delete')" :aria-label="t('files.delete')" @click="requestDeleteEntry('remote')">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path v-for="path in transferToolIconPaths.delete" :key="path" :d="path" />
                   </svg>
@@ -6897,8 +6869,8 @@ onBeforeUnmount(() => {
             </div>
             <div class="file-path-bar mono">{{ remoteBrowserPath }}</div>
 
-            <div v-if="!selectedSerial" class="file-tree-list file-tree-list-empty">
-              <p class="empty-tree-state">请先选择设备后浏览目录</p>
+            <div v-if="!deviceOnline" class="file-tree-list file-tree-list-empty">
+              <p class="empty-tree-state">{{ t(workspaceSerial ? 'workspace.offlineHelp' : 'app.noDevice') }}</p>
             </div>
             <p class="helper" v-else-if="browsingRemote">目录读取中...</p>
             <p class="helper" v-else-if="remoteBrowseError">{{ remoteBrowseError }}</p>
@@ -6967,8 +6939,10 @@ onBeforeUnmount(() => {
                 role="button"
                 tabindex="0"
                 :class="{ active: entry.path === selectedRemotePath }"
+                :aria-pressed="entry.path === selectedRemotePath"
                 :data-entry-path="entry.path"
-                @click="selectRemoteEntry(entry)"
+                @click="clickFileEntry('remote', entry)"
+                @keydown.space.prevent="clickFileEntry('remote', entry)"
                 @dblclick="enterRemoteDirectory(entry)"
                 @keydown.enter.prevent="enterRemoteDirectory(entry)"
               >
@@ -7092,21 +7066,12 @@ onBeforeUnmount(() => {
       </section>
     </section>
 
-    <div v-if="deleteConfirmTarget" class="delete-confirm-layer">
-      <section class="delete-confirm-dialog">
-        <h3>{{ deleteConfirmTitle }}</h3>
-        <p>此操作不可恢复，请确认是否删除：</p>
-        <div class="delete-confirm-path mono">{{ deleteConfirmTarget.path }}</div>
-        <div class="delete-confirm-actions">
-          <button type="button" class="btn btn-ghost" @click="cancelDeleteConfirm">取消</button>
-          <button type="button" class="btn btn-danger" :disabled="quickBusy" @click="confirmDeleteSelectedEntry">确认删除</button>
-        </div>
-      </section>
-    </div>
   </div>
 </template>
 
 <style scoped>
+.workspace-welcome { display: grid; justify-items: center; gap: 8px; margin-bottom: 16px; text-align: center; }
+.workspace-welcome strong { overflow-wrap: anywhere; }
 .mirror-layout {
   position: relative;
   display: block;
@@ -7163,55 +7128,6 @@ onBeforeUnmount(() => {
 .field-row .input {
   min-width: 0;
   flex: 1;
-}
-
-.delete-confirm-layer {
-  position: absolute;
-  inset: 0;
-  z-index: 30;
-  display: grid;
-  place-items: center;
-  padding: 16px;
-  background: rgb(15 23 42 / 0.36);
-}
-
-.delete-confirm-dialog {
-  width: min(360px, 100%);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
-  box-shadow: var(--shadow);
-  padding: 12px;
-}
-
-.delete-confirm-dialog h3 {
-  margin: 0 0 8px;
-  color: var(--text-main);
-  font-size: 15px;
-}
-
-.delete-confirm-dialog p {
-  margin: 0 0 8px;
-  color: var(--text-sub);
-  font-size: 12px;
-}
-
-.delete-confirm-path {
-  max-height: 76px;
-  overflow: auto;
-  border: 1px solid var(--border);
-  background: #f8fafc;
-  color: var(--control-text);
-  padding: 7px;
-  font-size: 11px;
-  overflow-wrap: anywhere;
-}
-
-.delete-confirm-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 10px;
 }
 
 .panel-head {
@@ -8079,7 +7995,10 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
 }
 
-.file-tree-item:hover,
+.file-tree-item:hover:not(.active) {
+  background: var(--control-bg-hover);
+}
+
 .file-tree-item.active {
   background: var(--primary-soft);
   color: var(--primary);
@@ -8141,7 +8060,6 @@ onBeforeUnmount(() => {
   color: #0891b2;
 }
 
-.file-tree-item:hover .file-entry-icon,
 .file-tree-item.active .file-entry-icon {
   color: var(--primary);
 }

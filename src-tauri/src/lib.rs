@@ -1,17 +1,17 @@
 use base64::{engine::general_purpose, Engine as _};
-use portable_pty::{ChildKiller, CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem};
+use portable_pty::{ChildKiller, MasterPty, NativePtySystem, PtySize, PtySystem};
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "windows"))]
 use std::process::Command;
 use std::process::Output;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
 use tauri::Manager;
@@ -21,117 +21,7 @@ mod updater;
 #[cfg(target_os = "windows")]
 mod windows_clipboard;
 
-// ── 内嵌 ADB 二进制 ────────────────────────────────────────────────────────────
-// 将各平台 adb 放入 src-tauri/binaries/<platform>/ 目录后重新编译，
-// 程序将在运行时自动解压到临时目录并使用，无需系统环境中安装 adb。
-
-#[cfg(all(has_embedded_adb, target_os = "windows"))]
-static ADB_BINARY: &[u8] = include_bytes!("../binaries/windows/adb.exe");
-
-#[cfg(all(has_embedded_adb, target_os = "windows"))]
-static ADB_WIN_API_DLL: &[u8] = include_bytes!("../binaries/windows/AdbWinApi.dll");
-
-#[cfg(all(has_embedded_adb, target_os = "windows"))]
-static ADB_WIN_USB_DLL: &[u8] = include_bytes!("../binaries/windows/AdbWinUsbApi.dll");
-
-#[cfg(all(has_embedded_adb, target_os = "linux"))]
-static ADB_BINARY: &[u8] = include_bytes!("../binaries/linux/adb");
-
-#[cfg(all(has_embedded_adb, target_os = "macos"))]
-static ADB_BINARY: &[u8] = include_bytes!("../binaries/macos/adb");
-
-#[cfg(has_embedded_adb)]
-fn embedded_bytes_hash(parts: &[&[u8]]) -> u64 {
-    let mut hash = 0xcbf29ce484222325_u64;
-    for part in parts {
-        for byte in *part {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-    }
-    hash
-}
-
-#[cfg(has_embedded_adb)]
-fn write_embedded_file_if_needed(path: &Path, bytes: &[u8], label: &str) {
-    if matches!(fs::read(path), Ok(existing) if existing == bytes) {
-        return;
-    }
-
-    fs::write(path, bytes).unwrap_or_else(|err| {
-        panic!("{label}: {err}");
-    });
-}
-
-/// 返回 adb 可执行文件的路径。
-/// 若编译时已内嵌二进制，则首次调用时解压到临时目录；否则返回系统 PATH 中的 "adb"。
-fn get_adb_path() -> &'static PathBuf {
-    static ADB_PATH: OnceLock<PathBuf> = OnceLock::new();
-    ADB_PATH.get_or_init(|| {
-        #[cfg(has_embedded_adb)]
-        {
-            #[cfg(target_os = "windows")]
-            let embedded_hash =
-                embedded_bytes_hash(&[ADB_BINARY, ADB_WIN_API_DLL, ADB_WIN_USB_DLL]);
-            #[cfg(not(target_os = "windows"))]
-            let embedded_hash = embedded_bytes_hash(&[ADB_BINARY]);
-
-            let dir = std::env::temp_dir()
-                .join("droidpilot")
-                .join(format!("adb-{embedded_hash:016x}"));
-            std::fs::create_dir_all(&dir).expect("创建内嵌 adb 目录失败");
-
-            #[cfg(target_os = "windows")]
-            let path = dir.join("adb.exe");
-            #[cfg(not(target_os = "windows"))]
-            let path = dir.join("adb");
-
-            write_embedded_file_if_needed(&path, ADB_BINARY, "提取内嵌 adb 失败");
-
-            #[cfg(target_os = "windows")]
-            {
-                write_embedded_file_if_needed(
-                    &dir.join("AdbWinApi.dll"),
-                    ADB_WIN_API_DLL,
-                    "提取 AdbWinApi.dll 失败",
-                );
-                write_embedded_file_if_needed(
-                    &dir.join("AdbWinUsbApi.dll"),
-                    ADB_WIN_USB_DLL,
-                    "提取 AdbWinUsbApi.dll 失败",
-                );
-            }
-
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Ok(meta) = std::fs::metadata(&path) {
-                    let mut perm = meta.permissions();
-                    perm.set_mode(0o755);
-                    let _ = std::fs::set_permissions(&path, perm);
-                }
-            }
-
-            #[cfg(target_os = "macos")]
-            {
-                let sign_result = Command::new("/usr/bin/codesign")
-                    .args(["--force", "--sign", "-"])
-                    .arg(&path)
-                    .status();
-
-                if !matches!(sign_result, Ok(status) if status.success()) {
-                    eprintln!("内嵌 adb ad-hoc 签名失败: {sign_result:?}");
-                }
-            }
-
-            path
-        }
-        #[cfg(not(has_embedded_adb))]
-        {
-            PathBuf::from("adb")
-        }
-    })
-}
+use droidpilot_device::{adb_command, adb_failure_message, host_shell::terminal_command, list_devices, run_adb, AdbDevice};
 
 #[cfg(target_os = "windows")]
 fn apply_windows_window_frame<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, is_dark: bool) {
@@ -193,13 +83,6 @@ struct AdbAvailability {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct AdbDevice {
-    serial: String,
-    status: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 struct AdbExecResult {
     success: bool,
     status_code: i32,
@@ -226,6 +109,7 @@ struct TransferRequest {
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct TransferProgressPayload {
+    serial: String,
     direction: String,
     local_path: String,
     remote_path: String,
@@ -233,6 +117,12 @@ struct TransferProgressPayload {
     message: String,
     done: bool,
     success: Option<bool>,
+}
+
+#[derive(Clone)]
+struct TransferEvents {
+    app: tauri::AppHandle,
+    serial: String,
 }
 
 #[derive(Debug)]
@@ -275,6 +165,14 @@ struct LocalEntry {
     is_dir: bool,
     size_bytes: Option<u64>,
     created_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalDirectory {
+    path: String,
+    parent_path: Option<String>,
+    entries: Vec<LocalEntry>,
 }
 
 #[derive(Debug, Serialize)]
@@ -382,7 +280,7 @@ struct TerminalExitPayload {
 
 const TERMINAL_OUTPUT_FLUSH_MS: u64 = 8;
 const TERMINAL_OUTPUT_MAX_BATCH_BYTES: usize = 64 * 1024;
-const WINDOWS_DRIVES_ROOT_SENTINEL: &str = "__DROIDPILOT_WINDOWS_DRIVES__";
+const LOCAL_VOLUMES: &str = "__DROIDPILOT_VOLUMES__";
 
 fn emit_terminal_output(app: &tauri::AppHandle, session_id: u64, bytes: &[u8]) {
     if bytes.is_empty() {
@@ -394,46 +292,6 @@ fn emit_terminal_output(app: &tauri::AppHandle, session_id: u64, bytes: &[u8]) {
         data_base64: general_purpose::STANDARD.encode(bytes),
     };
     let _ = app.emit_to("main", "terminal-output", payload);
-}
-
-/// 创建一个预配置的 adb Command，Windows 上自动隐藏控制台窗口。
-#[cfg(target_os = "windows")]
-pub(crate) fn adb_command() -> Command {
-    let mut cmd = Command::new(get_adb_path());
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
-}
-
-/// 创建一个预配置的 adb Command。
-#[cfg(not(target_os = "windows"))]
-pub(crate) fn adb_command() -> Command {
-    Command::new(get_adb_path())
-}
-
-fn run_adb(args: &[&str]) -> Result<std::process::Output, String> {
-    adb_command()
-        .args(args)
-        .output()
-        .map_err(|err| format!("执行 adb 失败: {err}"))
-}
-
-fn adb_failure_message(output: &Output, fallback: &str) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if !stderr.is_empty() {
-        return stderr;
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !stdout.is_empty() {
-        return stdout;
-    }
-
-    match output.status.code() {
-        Some(code) => format!("{fallback}，退出码 {code}"),
-        None => format!("{fallback}，状态 {}", output.status),
-    }
 }
 
 fn contains_template_placeholder(value: &str) -> bool {
@@ -866,6 +724,28 @@ fn next_available_path(path: &Path) -> PathBuf {
     parent.join(fallback_name)
 }
 
+fn reserve_output_file(path: &Path) -> Result<(PathBuf, fs::File), String> {
+    for _ in 0..64 {
+        let target = next_available_path(path);
+        match fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+            Ok(file) => return Ok((target, file)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(format!("创建输出文件失败: {err}")),
+        }
+    }
+    Err("无法分配唯一的输出文件名".to_owned())
+}
+
+fn write_unique_output(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    let (target, mut file) = reserve_output_file(path)?;
+    if let Err(error) = file.write_all(bytes) {
+        drop(file);
+        let _ = fs::remove_file(&target);
+        return Err(format!("写入文件失败: {error}"));
+    }
+    Ok(target)
+}
+
 fn remote_entry_name(path: &str) -> Option<&str> {
     let trimmed = path.trim().trim_end_matches('/');
     trimmed
@@ -972,8 +852,8 @@ async fn save_local_recording(
     data_base64: String,
 ) -> Result<AdbExecResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let local_dir = local_dir.trim();
-        if local_dir.is_empty() {
+        let local_dir = local_dir.as_str();
+        if local_dir.trim().is_empty() {
             return Err("本地保存目录不能为空".to_string());
         }
 
@@ -984,7 +864,6 @@ async fn save_local_recording(
             .and_then(|value| value.to_str())
             .filter(|value| !value.trim().is_empty())
             .unwrap_or("droidpilot_record.webm");
-        let target_path = next_available_path(&Path::new(local_dir).join(safe_file_name));
         let bytes = general_purpose::STANDARD
             .decode(data_base64.trim())
             .map_err(|err| format!("录屏数据解码失败: {err}"))?;
@@ -993,7 +872,7 @@ async fn save_local_recording(
             return Err("录屏数据为空".to_string());
         }
 
-        fs::write(&target_path, bytes).map_err(|err| format!("写入录屏文件失败: {err}"))?;
+        let target_path = write_unique_output(&Path::new(local_dir).join(safe_file_name), &bytes)?;
         let target_path_text = target_path.to_string_lossy().to_string();
 
         Ok(AdbExecResult {
@@ -1042,8 +921,7 @@ async fn save_local_screenshot(
 
         if let Some(local_dir) = local_dir
             .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+            .filter(|value| !value.trim().is_empty())
         {
             let write_started_at = Instant::now();
             fs::create_dir_all(local_dir).map_err(|err| format!("创建本地目录失败: {err}"))?;
@@ -1052,8 +930,7 @@ async fn save_local_screenshot(
                 .and_then(|value| value.to_str())
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or("droidpilot_region.png");
-            let target_path = next_available_path(&Path::new(local_dir).join(safe_file_name));
-            fs::write(&target_path, &bytes).map_err(|err| format!("写入截图文件失败: {err}"))?;
+            let target_path = write_unique_output(&Path::new(local_dir).join(safe_file_name), &bytes)?;
             target_path_text = target_path.to_string_lossy().to_string();
             eprintln!(
                 "[screenshot:save] +{}ms file written, step={}ms",
@@ -1112,8 +989,12 @@ fn transfer_file_impl(
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "请先选择目标设备".to_string())?;
 
-    let local_path = request.local_path.trim();
+    let local_path = request.local_path.as_str();
     let remote_path = request.remote_path.trim();
+    let app = TransferEvents {
+        app,
+        serial: serial.to_owned(),
+    };
 
     if local_path.is_empty() || remote_path.is_empty() {
         return Err("本地路径和远端路径不能为空".to_string());
@@ -1240,7 +1121,7 @@ fn transfer_file_impl(
 }
 
 fn run_transfer_adb_command(
-    app: &tauri::AppHandle,
+    app: &TransferEvents,
     direction: &str,
     local_path: &str,
     remote_path: &str,
@@ -1314,7 +1195,7 @@ fn push_file_args(serial: &str, local_file: &str, remote_file: &str) -> Vec<Stri
 }
 
 fn push_directory_to_remote(
-    app: &tauri::AppHandle,
+    app: &TransferEvents,
     serial: &str,
     local_dir: &Path,
     remote_base_path: &str,
@@ -1385,7 +1266,7 @@ fn push_directory_to_remote(
 }
 
 fn push_directory_contents_to_remote(
-    app: &tauri::AppHandle,
+    app: &TransferEvents,
     serial: &str,
     local_dir: &Path,
     remote_dir: &str,
@@ -1473,7 +1354,7 @@ fn push_directory_contents_to_remote(
 }
 
 fn directory_push_failure_result(
-    app: &tauri::AppHandle,
+    app: &TransferEvents,
     failure: DirectoryPushFailure,
 ) -> AdbExecResult {
     let DirectoryPushFailure {
@@ -1514,7 +1395,7 @@ fn directory_push_failure_result(
 }
 
 fn emit_transfer_progress(
-    app: &tauri::AppHandle,
+    app: &TransferEvents,
     direction: &str,
     local_path: &str,
     remote_path: &str,
@@ -1523,10 +1404,11 @@ fn emit_transfer_progress(
     done: bool,
     success: Option<bool>,
 ) {
-    let _ = app.emit_to(
+    let _ = app.app.emit_to(
         "main",
         "adb://transfer-progress",
         TransferProgressPayload {
+            serial: app.serial.clone(),
             direction: direction.to_string(),
             local_path: local_path.to_string(),
             remote_path: remote_path.to_string(),
@@ -1540,7 +1422,7 @@ fn emit_transfer_progress(
 
 fn read_transfer_output<R: Read + Send + 'static>(
     mut reader: R,
-    app: tauri::AppHandle,
+    app: TransferEvents,
     direction: String,
     local_path: String,
     remote_path: String,
@@ -1974,68 +1856,6 @@ fn execute_adb_command_impl(
     })
 }
 
-#[cfg(target_os = "windows")]
-fn find_windows_executable(name: &str) -> Option<String> {
-    let candidate = Path::new(name);
-    if candidate.is_absolute() && candidate.is_file() {
-        return Some(name.to_string());
-    }
-
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths)
-            .map(|path| path.join(name))
-            .find(|path| path.is_file())
-            .map(|path| path.to_string_lossy().to_string())
-    })
-}
-
-#[cfg(target_os = "windows")]
-fn default_terminal_shell() -> (String, Vec<String>) {
-    for shell in ["pwsh.exe", "powershell.exe"] {
-        if let Some(path) = find_windows_executable(shell) {
-            return (path, vec!["-NoLogo".to_string()]);
-        }
-    }
-
-    let shell = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string());
-    (shell, Vec::new())
-}
-
-#[cfg(target_os = "macos")]
-fn default_terminal_shell() -> (String, Vec<String>) {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
-    (shell, Vec::new())
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn default_terminal_shell() -> (String, Vec<String>) {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
-    (shell, Vec::new())
-}
-
-fn add_adb_to_terminal_env(cmd: &mut CommandBuilder) {
-    let adb_path = get_adb_path();
-    cmd.env("ADBTOOLS_ADB_PATH", adb_path.as_os_str());
-
-    let Some(parent) = adb_path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-    else {
-        return;
-    };
-
-    let separator = if cfg!(target_os = "windows") {
-        ";"
-    } else {
-        ":"
-    };
-    let mut next_path = OsString::from(parent.as_os_str());
-    if let Some(existing) = std::env::var_os("PATH").filter(|value| !value.is_empty()) {
-        next_path.push(separator);
-        next_path.push(existing);
-    }
-    cmd.env("PATH", next_path);
-}
 
 #[tauri::command]
 async fn terminal_spawn(
@@ -2043,11 +1863,12 @@ async fn terminal_spawn(
     registry: tauri::State<'_, TerminalRegistry>,
     rows: Option<u16>,
     cols: Option<u16>,
+    serial: Option<String>,
 ) -> Result<TerminalSpawnResult, String> {
     let rows = rows.unwrap_or(24).clamp(8, 200);
     let cols = cols.unwrap_or(80).clamp(20, 400);
     let session_id = registry.next_session_id();
-    let (shell, shell_args) = default_terminal_shell();
+    let (shell, cmd) = terminal_command(serial.as_deref());
 
     let pty_system = NativePtySystem::default();
     let pair = pty_system
@@ -2058,10 +1879,6 @@ async fn terminal_spawn(
             pixel_height: 0,
         })
         .map_err(|err| format!("创建终端失败: {err}"))?;
-
-    let mut cmd = CommandBuilder::new(&shell);
-    cmd.args(shell_args);
-    add_adb_to_terminal_env(&mut cmd);
 
     let mut child = pair
         .slave
@@ -2269,42 +2086,9 @@ fn check_adb_availability_impl() -> AdbAvailability {
 
 #[tauri::command]
 async fn list_adb_devices() -> Result<Vec<AdbDevice>, String> {
-    tauri::async_runtime::spawn_blocking(list_adb_devices_impl)
+    tauri::async_runtime::spawn_blocking(list_devices)
         .await
         .map_err(|err| format!("设备查询任务执行失败: {err}"))?
-}
-
-fn list_adb_devices_impl() -> Result<Vec<AdbDevice>, String> {
-    let output = run_adb(&["devices"])?;
-
-    if !output.status.success() {
-        return Err(adb_failure_message(&output, "获取设备列表失败"));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut devices = Vec::new();
-
-    for line in stdout.lines().skip(1) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let mut segments = trimmed.split_whitespace();
-        let serial = segments.next().unwrap_or_default();
-        let status = segments.next().unwrap_or("unknown");
-
-        if serial.is_empty() {
-            continue;
-        }
-
-        devices.push(AdbDevice {
-            serial: serial.to_string(),
-            status: status.to_string(),
-        });
-    }
-
-    Ok(devices)
 }
 
 #[tauri::command]
@@ -2318,7 +2102,7 @@ async fn list_sdcard_entries(
 }
 
 #[tauri::command]
-async fn list_local_entries(path: Option<String>) -> Result<Vec<LocalEntry>, String> {
+async fn list_local_entries(path: Option<String>) -> Result<LocalDirectory, String> {
     tauri::async_runtime::spawn_blocking(move || list_local_entries_impl(path))
         .await
         .map_err(|err| format!("本地目录读取任务执行失败: {err}"))?
@@ -2327,27 +2111,8 @@ async fn list_local_entries(path: Option<String>) -> Result<Vec<LocalEntry>, Str
 #[tauri::command]
 async fn capture_device_screenshot(serial: String) -> Result<DeviceScreenshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let serial_value = serial.trim();
-        if serial_value.is_empty() {
-            return Err("请先选择设备".to_string());
-        }
-
-        let output = adb_command()
-            .args(["-s", serial_value, "exec-out", "screencap", "-p"])
-            .output()
-            .map_err(|err| format!("执行 adb 失败: {err}"))?;
-
-        if !output.status.success() || output.stdout.is_empty() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            return Err(if stderr.is_empty() {
-                "设备截图失败".to_string()
-            } else {
-                stderr
-            });
-        }
-
         Ok(DeviceScreenshot {
-            data_base64: general_purpose::STANDARD.encode(output.stdout),
+            data_base64: general_purpose::STANDARD.encode(droidpilot_device::capture_png(&serial)?),
         })
     })
     .await
@@ -2362,16 +2127,32 @@ async fn delete_local_entry(path: String) -> Result<DeleteResult, String> {
 }
 
 fn delete_local_entry_impl(path: String) -> Result<DeleteResult, String> {
-    let target = PathBuf::from(path.trim());
-    if target.as_os_str().is_empty() {
+    let target = PathBuf::from(path);
+    if !target.is_absolute() || target.parent().is_none() {
         return Err("请选择要删除的本地文件或目录".to_string());
     }
 
-    let metadata = fs::metadata(&target).map_err(|err| format!("读取本地路径失败: {err}"))?;
+    let metadata = fs::symlink_metadata(&target).map_err(|err| format!("读取本地路径失败: {err}"))?;
     if metadata.is_dir() {
+        let directory = target.canonicalize().map_err(|err| format!("读取本地目录失败: {err}"))?;
+        let volumes = droidpilot_device::host_files::volumes().map_err(|err| err.to_string())?;
+        if directory.parent().is_none() || volumes.iter().any(|volume| volume.starts_with(&directory)) {
+            return Err("无法删除磁盘根目录或包含挂载磁盘的目录".into());
+        }
         fs::remove_dir_all(&target).map_err(|err| format!("删除本地目录失败: {err}"))?;
     } else {
-        fs::remove_file(&target).map_err(|err| format!("删除本地文件失败: {err}"))?;
+        #[cfg(windows)]
+        let result = {
+            use std::os::windows::fs::FileTypeExt;
+            if metadata.file_type().is_symlink_dir() {
+                fs::remove_dir(&target)
+            } else {
+                fs::remove_file(&target)
+            }
+        };
+        #[cfg(not(windows))]
+        let result = fs::remove_file(&target);
+        result.map_err(|err| format!("删除本地文件失败: {err}"))?;
     }
 
     Ok(DeleteResult {
@@ -2633,13 +2414,18 @@ fn prepare_remote_preview_file_impl(
         .unwrap_or_else(std::env::temp_dir)
         .join("droidpilot-preview-cache");
     fs::create_dir_all(&target_dir).map_err(|err| format!("创建预览临时目录失败: {err}"))?;
-    let local_path = next_available_path(&target_dir.join(safe_name));
+    let (local_path, reserved_file) = reserve_output_file(&target_dir.join(safe_name))?;
+    drop(reserved_file);
     let output = adb_command()
         .args(["-s", serial_value.as_str(), "pull", target_path.as_str()])
         .arg(&local_path)
         .output()
-        .map_err(|err| format!("执行 adb 失败: {err}"))?;
+        .map_err(|err| {
+            let _ = fs::remove_file(&local_path);
+            format!("执行 adb 失败: {err}")
+        })?;
     if !output.status.success() {
+        let _ = fs::remove_file(&local_path);
         return Err(adb_failure_message(&output, "导出设备文件失败"));
     }
     let size_bytes = fs::metadata(&local_path)
@@ -2728,42 +2514,31 @@ fn normalize_allowed_remote_file_path(path: String) -> Result<String, String> {
     Ok(target_path)
 }
 
-#[cfg(target_os = "windows")]
-fn list_windows_drive_entries() -> Vec<LocalEntry> {
-    let mut entries = Vec::new();
-    for letter in b'A'..=b'Z' {
-        let name = format!("{}:", letter as char);
-        let path = format!("{name}\\");
-        if matches!(fs::metadata(&path), Ok(metadata) if metadata.is_dir()) {
-            entries.push(LocalEntry {
-                name,
-                path,
-                is_dir: true,
-                size_bytes: None,
-                created_at_ms: None,
-            });
-        }
-    }
-    entries
-}
-
-#[cfg(not(target_os = "windows"))]
-fn list_windows_drive_entries() -> Vec<LocalEntry> {
-    Vec::new()
-}
-
-fn list_local_entries_impl(path: Option<String>) -> Result<Vec<LocalEntry>, String> {
-    if path
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|value| value == WINDOWS_DRIVES_ROOT_SENTINEL)
-    {
-        return Ok(list_windows_drive_entries());
+fn list_local_entries_impl(path: Option<String>) -> Result<LocalDirectory, String> {
+    if path.as_deref() == Some(LOCAL_VOLUMES) {
+        let entries = droidpilot_device::host_files::volumes()
+            .map_err(|err| format!("读取磁盘列表失败: {err}"))?
+            .into_iter()
+            .map(|volume| {
+                let path = volume.to_string_lossy().into_owned();
+                LocalEntry {
+                    name: path.clone(),
+                    path,
+                    is_dir: true,
+                    size_bytes: None,
+                    created_at_ms: None,
+                }
+            })
+            .collect();
+        return Ok(LocalDirectory {
+            path: LOCAL_VOLUMES.into(),
+            parent_path: None,
+            entries,
+        });
     }
 
     let target_path = path
         .as_deref()
-        .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(default_home_dir)
@@ -2794,7 +2569,7 @@ fn list_local_entries_impl(path: Option<String>) -> Result<Vec<LocalEntry>, Stri
         entries.push(LocalEntry {
             name,
             path: path.to_string_lossy().to_string(),
-            is_dir: metadata.is_dir(),
+            is_dir: metadata.is_dir() || (metadata.is_symlink() && path.is_dir()),
             size_bytes: if metadata.is_file() {
                 Some(metadata.len())
             } else {
@@ -2810,7 +2585,15 @@ fn list_local_entries_impl(path: Option<String>) -> Result<Vec<LocalEntry>, Stri
         _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
     });
 
-    Ok(entries)
+    Ok(LocalDirectory {
+        path: target_path.to_string_lossy().into_owned(),
+        parent_path: Some(
+            target_path.parent()
+                .map(|parent| parent.to_string_lossy().into_owned())
+                .unwrap_or_else(|| LOCAL_VOLUMES.into()),
+        ),
+        entries,
+    })
 }
 
 fn default_home_dir() -> Option<PathBuf> {
@@ -3020,6 +2803,39 @@ fn list_sdcard_entries_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_directory_reports_its_real_parent_and_volume_list() {
+        let dir = std::env::temp_dir();
+        let listing = list_local_entries_impl(Some(dir.to_string_lossy().into_owned())).unwrap();
+        assert_eq!(Path::new(&listing.path), dir);
+        assert_eq!(listing.parent_path.as_deref().unwrap(), dir.parent().unwrap().to_string_lossy());
+        let volumes = list_local_entries_impl(Some(LOCAL_VOLUMES.into())).unwrap();
+        assert_eq!(volumes.path, LOCAL_VOLUMES);
+        assert!(volumes.parent_path.is_none());
+        let root = dir.ancestors().last().unwrap();
+        assert!(volumes.entries.iter().any(|e| e.is_dir && Path::new(&e.path) == root));
+        let listing = list_local_entries_impl(Some(root.to_string_lossy().into_owned())).unwrap();
+        assert_eq!(listing.parent_path.as_deref(), Some(LOCAL_VOLUMES));
+    }
+
+    #[test]
+    fn concurrent_saves_with_the_same_name_preserve_both_outputs() {
+        let dir = std::env::temp_dir().join(format!("droidpilot-save-{}-{}", std::process::id(), chrono_like_timestamp()));
+        fs::create_dir(&dir).unwrap();
+        let target = dir.join("capture.png");
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| write_unique_output(&target, b"first").unwrap());
+            let second = scope.spawn(|| write_unique_output(&target, b"second").unwrap());
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert_ne!(first, second);
+        assert_eq!(fs::read(&first).unwrap(), b"first");
+        assert_eq!(fs::read(&second).unwrap(), b"second");
+        fs::remove_file(first).unwrap();
+        fs::remove_file(second).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 
     fn remote_entry(name: &str, path: &str, is_dir: bool) -> SdcardEntry {
         SdcardEntry {

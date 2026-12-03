@@ -19,9 +19,18 @@ export const appThemeOptions: Array<{ value: AppTheme; labelKey: string }> = [
 
 const messages: Record<AppLanguage, MessageTree> = {
   "zh-CN": {
+    workspace: {
+      devices: "设备工作区", local: "本机", unavailable: "不可用", live: "投屏中", compare: "并排", compareWith: "与 {device} 并排查看", exitCompare: "退出并排",
+      controlling: "正在控制", viewOnly: "仅查看", switchControl: "切换控制", take: "切换控制到 {device}", close: "关闭 {device} 工作区（不断开设备）",
+      closeTitle: "关闭 {device} 的工作区？", closeDetail: "未保存的编辑将丢失，设备仍保持连接。", wrongDevice: "投屏返回了其他设备，已停止该画面。",
+      selectHelp: "从左上角选择设备后开始投屏。", offlineHelp: "该设备当前不可用。请检查连接和授权，原工作区会保留。", splitDrop: "请先退出并排，再向指定设备拖入文件。",
+      device: "在线", offline: "离线", unauthorized: "待授权", emulator: "模拟器", wifi: "Wi-Fi", usb: "USB",
+      notConfirmed: "尚未在设备列表中确认连接",
+    },
     common: {
       appName: "DroidPilot 智控助手",
       close: "关闭",
+      cancel: "取消",
       unavailable: "不可用",
       loading: "读取中",
       settings: "设置",
@@ -33,11 +42,17 @@ const messages: Record<AppLanguage, MessageTree> = {
       running: "运行中",
       preview: "预览",
     },
+    files: {
+      transfer: "传输", toDevice: "传输到设备当前目录", toComputer: "传输到电脑当前目录",
+      deleteLocal: "删除电脑上的项目？", deleteRemote: "删除设备上的项目？", delete: "删除",
+      deleteDetail: "此操作无法撤销。", previewLarge: "预览大文件？",
+      previewDetail: "{name}（{size}）可能占用较多内存，加载需要一些时间。",
+    },
     app: {
       noDevice: "请选择设备",
       loadingDevices: "加载设备中...",
       refreshDevices: "刷新设备",
-      noDevices: "暂无设备，请点击刷新",
+      noDevices: "未检测到设备。请接入 USB 或连接 Wi-Fi。",
       connecting: "连接中",
       connectWifi: "连接 Wi-Fi ADB",
       disconnectingDevice: "正在断开 {serial}",
@@ -144,7 +159,6 @@ const messages: Record<AppLanguage, MessageTree> = {
       sourceCode: "源代码 · GitHub",
       feedback: "问题反馈",
       linkError: "无法打开链接，请稍后重试。",
-      dialogError: "无法打开安装确认窗口，请重试。",
       privacySummary: "设备操作与记录保存在本地，不主动上传设备列表、命令历史或文件内容。检查和下载更新时会连接 GitHub，仅获取版本信息与安装包。",
       usageSummary: "请仅操作已获授权的设备。命令、文件传输等操作可能改变设备状态，请确认后执行，并按所在组织的要求处理数据。",
       ossSummary: "基于 Tauri、Vue、Pinia、xterm.js 和 scrcpy 等开源组件构建。各组件版权归原作者所有，并遵循各自许可证；项目名称不代表其对 DroidPilot 的背书。",
@@ -189,9 +203,18 @@ const messages: Record<AppLanguage, MessageTree> = {
     },
   },
   "en-US": {
+    workspace: {
+      devices: "Device workspaces", local: "Computer", unavailable: "Unavailable", live: "Mirroring", compare: "Compare", compareWith: "Compare with {device}", exitCompare: "Exit split view",
+      controlling: "In control", viewOnly: "View only", switchControl: "Take control", take: "Take control of {device}", close: "Close {device} workspace (keep connected)",
+      closeTitle: "Close the workspace for {device}?", closeDetail: "Unsaved edits will be lost. The device stays connected.", wrongDevice: "The mirror returned a different device. That session was stopped.",
+      selectHelp: "Choose a device at the top left to start mirroring.", offlineHelp: "Device unavailable. Check the connection and authorization. This workspace is kept.", splitDrop: "Exit split view before dropping files onto a device.",
+      device: "Online", offline: "Offline", unauthorized: "Awaiting authorization", emulator: "Emulator", wifi: "Wi-Fi", usb: "USB",
+      notConfirmed: "Connection not yet confirmed in the device list",
+    },
     common: {
       appName: "DroidPilot",
       close: "Close",
+      cancel: "Cancel",
       unavailable: "Unavailable",
       loading: "Loading",
       settings: "Settings",
@@ -203,11 +226,17 @@ const messages: Record<AppLanguage, MessageTree> = {
       running: "Running",
       preview: "Preview",
     },
+    files: {
+      transfer: "Transfer", toDevice: "Transfer to the current device folder", toComputer: "Transfer to the current computer folder",
+      deleteLocal: "Delete this item from the computer?", deleteRemote: "Delete this item from the device?", delete: "Delete",
+      deleteDetail: "This action cannot be undone.", previewLarge: "Preview this large file?",
+      previewDetail: "{name} ({size}) may use a lot of memory and take a while to load.",
+    },
     app: {
       noDevice: "Select a device",
       loadingDevices: "Loading devices...",
       refreshDevices: "Refresh devices",
-      noDevices: "No devices. Click refresh.",
+      noDevices: "No devices found. Plug in a USB device or connect over Wi-Fi.",
       connecting: "Connecting",
       connectWifi: "Connect Wi-Fi ADB",
       disconnectingDevice: "Disconnecting {serial}",
@@ -314,7 +343,6 @@ const messages: Record<AppLanguage, MessageTree> = {
       sourceCode: "Source code · GitHub",
       feedback: "Report an issue",
       linkError: "Unable to open the link. Please try again.",
-      dialogError: "Unable to open the installation confirmation. Please try again.",
       privacySummary: "Device operations and records stay local. Device lists, command history and files are not proactively uploaded. Update checks and downloads connect to GitHub to retrieve release information and installers.",
       usageSummary: "Only operate devices you are authorized to manage. Commands and transfers can change device state. Review each action and follow your organization's data handling requirements.",
       ossSummary: "Built with Tauri, Vue, Pinia, xterm.js, scrcpy and other open-source components. Each remains the property of its authors and is used under its own license. Names do not imply endorsement of DroidPilot.",

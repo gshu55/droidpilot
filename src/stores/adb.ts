@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { invoke } from "@tauri-apps/api/core";
+import { deviceTransport, mergeDeviceRoster, type AdbDevice } from "../utils/deviceRoster";
 import {
   defaultAppShortcutMap,
   normalizeAppShortcutMap,
@@ -12,11 +13,6 @@ export interface AdbAvailability {
   available: boolean;
   version?: string;
   error?: string;
-}
-
-export interface AdbDevice {
-  serial: string;
-  status: string;
 }
 
 export interface AdbExecResult {
@@ -93,6 +89,8 @@ interface AdbState {
   loadingDevices: boolean;
   availability: AdbAvailability;
   devices: AdbDevice[];
+  discoveryRequest: number;
+  autoSelectSingle: boolean;
   selectedSerial: string;
   lastUpdatedAt: string;
   errorMessage: string;
@@ -104,7 +102,7 @@ interface AdbState {
   favoriteCommands: string[];
   commandRecords: CommandRecord[];
 
-  transferRunning: boolean;
+  transferOwner: string;
   uploadLocalPath: string;
   defaultDevicePath: string;
   defaultLocalDir: string;
@@ -302,6 +300,8 @@ export const useAdbStore = defineStore("adb", {
         available: false,
       },
       devices: [],
+      discoveryRequest: 0,
+      autoSelectSingle: !persisted.selectedSerial,
       selectedSerial: persisted.selectedSerial,
       lastUpdatedAt: "",
       errorMessage: "",
@@ -313,7 +313,7 @@ export const useAdbStore = defineStore("adb", {
       favoriteCommands: persisted.favoriteCommands,
       commandRecords: persisted.commandRecords,
 
-      transferRunning: false,
+      transferOwner: "",
       uploadLocalPath: "",
       defaultDevicePath: persisted.defaultDevicePath,
       defaultLocalDir: persisted.defaultLocalDir,
@@ -331,7 +331,8 @@ export const useAdbStore = defineStore("adb", {
     };
   },
   getters: {
-    hasDevices: (state) => state.devices.length > 0,
+    hasDevices: (state) => state.devices.some(device => device.status === "device"),
+    transferRunning: (state) => Boolean(state.transferOwner),
     selectedDevice: (state) => state.devices.find((item) => item.serial === state.selectedSerial),
     commandRunning: (state) => state.commandRunningCount > 0,
     canExecute: (state) => state.commandInput.trim().length > 0,
@@ -449,32 +450,30 @@ export const useAdbStore = defineStore("adb", {
         this.checking = false;
       }
     },
-    async fetchDevices() {
+    async fetchDevices(quiet = false) {
+      const request = ++this.discoveryRequest;
       this.loadingDevices = true;
-      this.clearError();
+      if (!quiet) this.clearError();
 
       try {
-        this.devices = await invoke<AdbDevice[]>("list_adb_devices");
-        if (this.devices.length === 0) {
-          this.selectedSerial = "";
-          this.setNotice("info", "未检测到设备，请检查 USB 连接与授权状态");
-          this.savePersisted();
-          return;
+        const incoming = await invoke<AdbDevice[]>("list_adb_devices");
+        if (request !== this.discoveryRequest) return;
+        this.devices = mergeDeviceRoster(this.devices, incoming, this.selectedSerial);
+        const online = incoming.filter(device => device.status === "device");
+        if (!this.selectedSerial && this.autoSelectSingle && online.length === 1) this.selectDevice(online[0].serial);
+        if (!quiet) {
+          this.setNotice(online.length ? "success" : "info", `可用设备 ${online.length} 台，检测到 ${incoming.length} 台`);
         }
-
-        if (!this.devices.some((item) => item.serial === this.selectedSerial)) {
-          this.selectedSerial = this.devices[0].serial;
-          this.savePersisted();
-        }
+        return incoming;
       } catch (error) {
-        this.devices = [];
-        this.selectedSerial = "";
-        this.setError(String(error));
+        if (request !== this.discoveryRequest) return;
+        if (!quiet) this.setError(String(error));
       } finally {
-        this.loadingDevices = false;
+        if (request === this.discoveryRequest) this.loadingDevices = false;
       }
     },
     selectDevice(serial: string) {
+      this.autoSelectSingle = false;
       this.selectedSerial = serial;
       this.savePersisted();
     },
@@ -591,29 +590,19 @@ export const useAdbStore = defineStore("adb", {
     },
     async disconnectWifiDevice(serial: string) {
       const target = serial.trim();
-      if (!target) {
-        this.setNotice("error", "设备 serial 不能为空");
+      const device = this.devices.find(item => item.serial === target);
+      if (!device || deviceTransport(device) !== "wifi" || device.status === "offline") {
+        this.setNotice("error", "请选择已连接的无线设备");
         return;
       }
-      if (!target.includes(":")) {
-        this.setNotice("info", "仅支持断开 Wi-Fi ADB 设备");
-        return;
-      }
-
-      await this.executeCommand(`disconnect ${target}`);
-      await this.fetchDevices();
-
-      if (!this.devices.some((item) => item.serial === this.selectedSerial)) {
-        this.selectedSerial = this.devices[0]?.serial ?? "";
-        this.savePersisted();
-      }
-
-      const latest = this.commandRecords[0];
-      if (latest && latest.command === `disconnect ${target}` && latest.status === "success") {
+      const result = await this.executeCommand(`disconnect ${target}`, target);
+      await this.fetchDevices(true);
+      if (result?.success) {
         this.setNotice("success", `已断开设备 ${target}`);
       }
     },
-    async executeCommand(command?: string) {
+    async executeCommand(command?: string, targetSerial?: string) {
+      const serial = targetSerial ?? this.selectedSerial;
       const finalCommand = (command ?? this.commandInput).trim();
       const validationError = this.validateCommandInput(finalCommand);
       if (validationError) {
@@ -627,13 +616,13 @@ export const useAdbStore = defineStore("adb", {
       try {
         const result = await invoke<AdbExecResult>("execute_adb_command", {
           commandInput: finalCommand,
-          serial: this.selectedSerial || null,
+          serial: serial || null,
         });
 
         const record: CommandRecord = {
           id: makeId(),
           command: finalCommand,
-          deviceSerial: this.selectedSerial,
+          deviceSerial: serial,
           status: result.success ? "success" : "failed",
           statusCode: result.statusCode,
           stdout: result.stdout,
@@ -651,13 +640,14 @@ export const useAdbStore = defineStore("adb", {
         } else {
           this.setNotice("error", result.stderr || `命令执行失败，退出码 ${result.statusCode}`);
         }
+        return result;
       } catch (error) {
         const message = String(error);
         this.setError(message);
         const record: CommandRecord = {
           id: makeId(),
           command: finalCommand,
-          deviceSerial: this.selectedSerial,
+          deviceSerial: serial,
           status: "failed",
           statusCode: -1,
           stdout: "",
@@ -680,13 +670,15 @@ export const useAdbStore = defineStore("adb", {
 
       await this.runTransfer("push", this.uploadLocalPath, this.defaultDevicePath);
     },
-    async quickInstallApk() {
-      if (!this.selectedSerial) {
+    async quickInstallApk(targetSerial?: string, sourcePath?: string) {
+      const serial = targetSerial ?? this.selectedSerial;
+      const source = sourcePath ?? this.uploadLocalPath;
+      if (!this.devices.some(device => device.serial === serial && device.status === "device")) {
         this.setError("安装前请先选择设备");
         return;
       }
 
-      const apkPath = this.uploadLocalPath.trim();
+      const apkPath = source.trim();
       if (!apkPath) {
         this.setError("请先选择本地 APK 文件");
         return;
@@ -697,19 +689,20 @@ export const useAdbStore = defineStore("adb", {
         return;
       }
 
-      this.transferRunning = true;
+      if (this.transferOwner) { this.setNotice("info", `请等待 ${this.transferOwner} 的文件任务完成`); return false; }
+      this.transferOwner = serial;
       this.clearError();
 
       try {
         const result = await invoke<AdbExecResult>("install_apk_file", {
-          serial: this.selectedSerial,
+          serial,
           apkPath,
         });
 
         const record: CommandRecord = {
           id: makeId(),
           command: `install \"${apkPath}\"`,
-          deviceSerial: this.selectedSerial,
+          deviceSerial: serial,
           status: result.success ? "success" : "failed",
           statusCode: result.statusCode,
           stdout: result.stdout,
@@ -723,14 +716,15 @@ export const useAdbStore = defineStore("adb", {
         this.savePersisted();
 
         if (result.success) {
-          this.setNotice("success", "APK 安装完成");
+          this.setNotice("success", `${serial} · APK 安装完成`);
         } else {
           this.setNotice("error", result.stderr || `APK 安装失败，退出码 ${result.statusCode}`);
         }
+        return result.success;
       } catch (error) {
         this.setError(String(error));
       } finally {
-        this.transferRunning = false;
+        this.transferOwner = "";
       }
     },
     async downloadFile() {
@@ -742,15 +736,18 @@ export const useAdbStore = defineStore("adb", {
 
       await this.runTransfer("pull", this.defaultLocalDir, this.defaultDevicePath);
     },
-    async runTransfer(direction: TransferDirection, localPath: string, remotePath: string) {
-      this.transferRunning = true;
+    async runTransfer(direction: TransferDirection, localPath: string, remotePath: string, targetSerial?: string) {
+      const serial = targetSerial ?? this.selectedSerial;
+      if (!this.devices.some(device => device.serial === serial && device.status === "device")) { this.setError("目标设备不可用"); return false; }
+      if (this.transferOwner) { this.setNotice("info", `请等待 ${this.transferOwner} 的文件任务完成`); return false; }
+      this.transferOwner = serial;
       this.clearError();
 
       try {
         const result = await invoke<AdbExecResult>("transfer_file", {
           request: {
             direction,
-            serial: this.selectedSerial,
+            serial,
             localPath,
             remotePath,
           },
@@ -759,7 +756,7 @@ export const useAdbStore = defineStore("adb", {
         const record: TransferRecord = {
           id: makeId(),
           direction,
-          deviceSerial: this.selectedSerial,
+          deviceSerial: serial,
           localPath,
           remotePath,
           status: result.success ? "success" : "failed",
@@ -773,10 +770,11 @@ export const useAdbStore = defineStore("adb", {
         this.savePersisted();
 
         if (result.success) {
-          this.setNotice("success", direction === "push" ? "上传完成" : "下载完成");
+          this.setNotice("success", `${serial} · ${direction === "push" ? "上传完成" : "下载完成"}`);
         } else {
           this.setNotice("error", result.stderr || `传输失败，退出码 ${result.statusCode}`);
         }
+        return result.success;
       } catch (error) {
         const message = String(error);
         this.setError(message);
@@ -784,20 +782,20 @@ export const useAdbStore = defineStore("adb", {
         const record: TransferRecord = {
           id: makeId(),
           direction,
-          deviceSerial: this.selectedSerial,
+          deviceSerial: serial,
           localPath,
           remotePath,
           status: "failed",
           statusCode: -1,
           stdout: "",
           stderr: message,
-          fullCommand: `adb -s ${this.selectedSerial} ${direction} ...`,
+          fullCommand: `adb -s ${serial} ${direction} ...`,
           executedAt: new Date().toLocaleString(),
         };
         this.transferRecords = [record, ...this.transferRecords].slice(0, MAX_RECORD_COUNT);
         this.savePersisted();
       } finally {
-        this.transferRunning = false;
+        this.transferOwner = "";
       }
     },
     async refreshAll() {
@@ -805,12 +803,10 @@ export const useAdbStore = defineStore("adb", {
       await this.checkAdb();
       if (this.availability.available) {
         await this.fetchDevices();
-        if (this.devices.length > 0) {
-          this.setNotice("success", `已连接 ${this.devices.length} 台设备`);
-        }
       } else {
-        this.devices = [];
-        this.selectedSerial = "";
+        ++this.discoveryRequest;
+        this.loadingDevices = false;
+        this.devices = mergeDeviceRoster(this.devices, [], this.selectedSerial);
       }
       this.lastUpdatedAt = new Date().toLocaleString();
     },

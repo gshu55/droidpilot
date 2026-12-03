@@ -7,7 +7,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAdbStore } from "./stores/adb";
+import { deviceName, deviceTransport } from "./utils/deviceRoster";
 import NoticeToast from "./components/NoticeToast.vue";
+import ConfirmationDialog from "./components/ConfirmationDialog.vue";
+import { confirmation } from "./composables/useConfirmation";
 import { matchAppShortcut, normalizeAppShortcutMap, type AppShortcutAction } from "./config/appShortcuts";
 import { useI18n } from "./i18n";
 
@@ -37,6 +40,7 @@ const isMaximized = ref(false);
 const titlebarStyle = ref<"windows" | "macos" | "linux">("windows");
 const effectiveTheme = ref<"light" | "dark">("light");
 let maximizeSyncTimer: number | null = null;
+let discoveryTimer: number | undefined;
 const colorSchemeQuery = typeof window === "undefined" ? null : window.matchMedia("(prefers-color-scheme: dark)");
 const appWindow = (() => {
   try {
@@ -128,7 +132,7 @@ const windowIconPaths = {
 };
 
 const mirrorToolbar = ref<MirrorToolbarState>({
-  canUseMirrorControls: true,
+  canUseMirrorControls: false,
   canSendKeys: false,
   canMirrorScreenshot: false,
   canRecord: false,
@@ -188,8 +192,16 @@ const selectedDeviceLabel = computed(() => {
   if (!selectedDevice.value) {
     return selectedSerial.value;
   }
-  return `${selectedDevice.value.serial} (${selectedDevice.value.status})`;
+  return `${deviceName(selectedDevice.value)} · ${statusLabel(selectedDevice.value.status)}`;
 });
+
+function statusLabel(status: string) {
+  return ["device", "offline", "unauthorized"].includes(status) ? t(`workspace.${status}`) : status;
+}
+
+function pollDevices() {
+  if (!adbStore.checking && !adbStore.loadingDevices && adbStore.availability.available) void adbStore.fetchDevices(true);
+}
 
 const canConnectWifi = computed(() => wifiAddress.value.trim().length > 0 && !wifiConnecting.value);
 
@@ -200,10 +212,6 @@ async function refreshDevices() {
 function onSelectDevice(value: string) {
   adbStore.selectDevice(value);
   dropdownOpen.value = false;
-}
-
-function isWifiDevice(serial: string) {
-  return serial.includes(":");
 }
 
 async function disconnectWifiDevice(serial: string) {
@@ -219,9 +227,6 @@ async function disconnectWifiDevice(serial: string) {
 }
 
 function toggleDropdown() {
-  if (loadingDevices.value) {
-    return;
-  }
   dropdownOpen.value = !dropdownOpen.value;
 }
 
@@ -252,28 +257,38 @@ async function connectWifiAdb() {
   wifiConnecting.value = true;
   localStorage.setItem("droidpilot.wifiAddress", target);
   try {
-    await adbStore.executeCommand(`connect ${target}`);
-    await adbStore.refreshAll();
-    closeDropdown();
+    const result = await adbStore.executeCommand(`connect ${target}`, target);
+    const roster = await adbStore.fetchDevices(true);
+    if (!result?.success) return;
+    const connected = roster?.find(device => device.serial === target || device.serial === `${target}:5555`);
+    if (connected?.status === "device") {
+      adbStore.setNotice("success", `${connected.serial} · ${statusLabel(connected.status)}`);
+      closeDropdown();
+    } else {
+      const message = connected ? statusLabel(connected.status) : [t("workspace.notConfirmed"), result.stdout.trim()].filter(Boolean).join(" · ");
+      adbStore.setNotice("info", `${target} · ${message}`);
+    }
   } finally {
     wifiConnecting.value = false;
   }
 }
 
 function onMirrorToolbarState(event: Event) {
-  const detail = (event as CustomEvent<Partial<MirrorToolbarState>>).detail;
+  const detail = (event as CustomEvent<Partial<MirrorToolbarState> & { serial: string }>).detail;
+  if (detail.serial !== selectedSerial.value) return;
   mirrorToolbar.value = {
     ...mirrorToolbar.value,
     ...detail,
   };
 }
 
-async function sendMirrorToolbarAction(action: MirrorToolbarAction) {
+async function sendMirrorToolbarAction(action: MirrorToolbarAction, serial = selectedSerial.value) {
   if (!isMirrorRoute.value) {
     await router.push("/mirror");
     await nextTick();
   }
-  window.dispatchEvent(new CustomEvent("droidpilot:mirror-toolbar-action", { detail: action }));
+  if (serial !== selectedSerial.value) return;
+  window.dispatchEvent(new CustomEvent("droidpilot:mirror-toolbar-action", { detail: { action, serial } }));
 }
 
 function isEditableShortcutTarget(target: EventTarget | null) {
@@ -287,11 +302,12 @@ function isEditableShortcutTarget(target: EventTarget | null) {
 }
 
 async function sendMirrorToolbarActionFromShortcut(action: MirrorToolbarAction) {
+  const serial = selectedSerial.value;
   if (!isMirrorRoute.value) {
     await router.push("/mirror");
     await nextTick();
   }
-  window.setTimeout(() => sendMirrorToolbarAction(action), 0);
+  window.setTimeout(() => sendMirrorToolbarAction(action, serial), 0);
 }
 
 function appShortcutToToolbarAction(action: AppShortcutAction): MirrorToolbarAction {
@@ -310,7 +326,7 @@ function appShortcutToToolbarAction(action: AppShortcutAction): MirrorToolbarAct
 }
 
 function handleAppShortcutKeydown(event: KeyboardEvent) {
-  if (isEditableShortcutTarget(event.target)) {
+  if (confirmation.value || isEditableShortcutTarget(event.target)) {
     return;
   }
 
@@ -490,8 +506,7 @@ onMounted(async () => {
     titlebarStyle.value = "windows";
   }
 
-  await syncMaximizeState();
-  await refreshDevices();
+  void syncMaximizeState();
   window.addEventListener("click", onWindowClick);
   window.addEventListener("contextmenu", disableContextMenu, true);
   document.addEventListener("contextmenu", disableContextMenu, true);
@@ -503,9 +518,14 @@ onMounted(async () => {
   colorSchemeQuery?.addEventListener("change", syncTheme);
   window.addEventListener("droidpilot:mirror-toolbar-state", onMirrorToolbarState);
   window.addEventListener("keydown", handleAppShortcutKeydown, true);
+  window.addEventListener("focus", pollDevices);
+  discoveryTimer = window.setInterval(pollDevices, 3000);
+  await refreshDevices();
 });
 
 onBeforeUnmount(() => {
+  window.clearInterval(discoveryTimer);
+  window.removeEventListener("focus", pollDevices);
   if (maximizeSyncTimer !== null) {
     window.clearTimeout(maximizeSyncTimer);
     maximizeSyncTimer = null;
@@ -553,7 +573,8 @@ watch(theme, syncTheme, { immediate: true });
           <button
             type="button"
             class="device-select-btn mono"
-            :disabled="loadingDevices"
+            :title="selectedSerial || undefined"
+            :aria-expanded="dropdownOpen"
             @click.stop="toggleDropdown"
           >
             <span>{{ selectedDeviceLabel }}</span>
@@ -596,14 +617,14 @@ watch(theme, syncTheme, { immediate: true });
               :class="{ active: item.serial === selectedSerial }"
             >
               <button type="button" class="device-option-main" @click="onSelectDevice(item.serial)">
-                <span class="mono option-text">{{ item.serial }}</span>
-                <span class="badge" :class="item.status">{{ item.status }}</span>
+                <span class="option-text" :title="item.serial"><strong>{{ item.model || item.serial }}</strong><small>{{ t(`workspace.${deviceTransport(item)}`) }}<template v-if="item.model"> · {{ item.serial }}</template></small></span>
+                <span class="badge" :class="item.status">{{ statusLabel(item.status) }}</span>
               </button>
               <button
-                v-if="isWifiDevice(item.serial)"
+                v-if="deviceTransport(item) === 'wifi'"
                 type="button"
                 class="device-disconnect"
-                :disabled="wifiDisconnectingSerial === item.serial"
+                :disabled="Boolean(wifiDisconnectingSerial) || item.status === 'offline'"
                 :title="wifiDisconnectingSerial === item.serial ? t('app.disconnectingDevice', { serial: item.serial }) : t('app.disconnectDevice', { serial: item.serial })"
                 :aria-label="wifiDisconnectingSerial === item.serial ? t('app.disconnectingDevice', { serial: item.serial }) : t('app.disconnectDevice', { serial: item.serial })"
                 @click.stop="disconnectWifiDevice(item.serial)"
@@ -746,10 +767,11 @@ watch(theme, syncTheme, { immediate: true });
 
       <div class="app-shell layout-content__right">
         <main class="app-content-scroll" :class="{ 'app-content-mirror': isMirrorRoute, 'app-content-settings': route.path === '/settings' }">
-          <NoticeToast :notice="notice" @close="adbStore.clearNotice" />
           <RouterView />
         </main>
       </div>
     </div>
+    <ConfirmationDialog />
+    <NoticeToast :notice="notice" @close="adbStore.clearNotice" />
   </div>
 </template>

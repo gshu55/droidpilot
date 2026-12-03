@@ -1,0 +1,256 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+mod automation;
+mod control;
+mod device_id;
+mod feedback;
+mod manager;
+mod mirror;
+mod preview;
+mod recording;
+mod settings;
+mod storage;
+mod stream;
+mod style;
+mod terminal;
+mod transfers;
+mod workspace;
+
+use droidpilot_device::AdbDevice;
+use gpui::{prelude::*, *};
+use manager::Manager;
+use mirror::Mirror;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use stream::Streams;
+use transfers::{Preferences, Transfers};
+use workspace::{DeviceTools, Tab};
+
+struct Desktop {
+    manager: Option<WindowHandle<Manager>>,
+    devices: HashMap<String, WindowHandle<Mirror>>,
+    tools: HashMap<String, WindowHandle<DeviceTools>>,
+    transfers: HashMap<String, Entity<Transfers>>,
+    directory_updates: Entity<transfers::DirectoryUpdates>,
+    preferences: Preferences,
+    preferences_file: std::path::PathBuf,
+    palette: style::Palette,
+    preference_error: Option<String>,
+    clipboard_revision: u64,
+    file_clipboard: Option<(String, storage::Location)>,
+    // On Linux the selection owner must live until another application takes the clipboard.
+    system_files: Option<arboard::Clipboard>,
+    streams: Rc<RefCell<Streams>>,
+}
+
+impl Global for Desktop {}
+
+fn write_clipboard(item: ClipboardItem, cx: &mut App) {
+    // A delayed device response must not replace a newer copy from another window.
+    cx.global_mut::<Desktop>().clipboard_revision += 1;
+    cx.write_to_clipboard(item);
+}
+
+fn main() {
+    let streams = Rc::new(RefCell::new(Streams::default()));
+    let running = streams.clone();
+    gpui_platform::application()
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(move |cx| {
+            initialize(cx, running);
+            cx.activate(true);
+        });
+    streams.borrow_mut().shutdown();
+}
+
+fn initialize(cx: &mut App, running: Rc<RefCell<Streams>>) {
+    initialize_at(cx, running, Preferences::file());
+    show_manager(cx).expect("无法打开发现设备窗口");
+}
+
+fn initialize_at(
+    cx: &mut App,
+    running: Rc<RefCell<Streams>>,
+    preferences_file: std::path::PathBuf,
+) {
+    gpui_base::init(cx);
+    feedback::init(cx);
+    let prefs = Preferences::load(&preferences_file);
+    let preference_error = prefs.as_ref().err().cloned();
+    let preferences = prefs.unwrap_or_default();
+    cx.set_window_appearance(preferences.mode.appearance());
+    let palette = style::Palette::new(preferences.mode, preferences.accent, cx.window_appearance());
+    palette.apply_input_colors(cx);
+    let directory_updates = cx.new(|_| transfers::DirectoryUpdates);
+    cx.set_global(Desktop {
+        manager: None,
+        devices: HashMap::new(),
+        tools: HashMap::new(),
+        transfers: HashMap::new(),
+        directory_updates,
+        preferences,
+        preferences_file,
+        palette,
+        preference_error,
+        clipboard_revision: 0,
+        file_clipboard: None,
+        system_files: None,
+        streams: running,
+    });
+    cx.on_window_closed(|cx, id| {
+        let desktop = cx.global_mut::<Desktop>();
+        desktop.devices.retain(|_, window| window.window_id() != id);
+        desktop.tools.retain(|_, window| window.window_id() != id);
+        if desktop
+            .manager
+            .is_some_and(|window| window.window_id() == id)
+        {
+            desktop.manager = None;
+        } else if let Some(manager) = desktop.manager {
+            let _ = manager.update(cx, |_, _, cx| cx.notify());
+        }
+    })
+    .detach();
+}
+
+fn open_tools(serial: &str, tab: Tab, parent: &Window, cx: &mut App) -> gpui::Result<()> {
+    if let Some(handle) = cx.global::<Desktop>().tools.get(serial).copied()
+        && handle
+            .update(cx, |view, w, cx| {
+                view.select_tab(tab, w, cx);
+                w.activate_window();
+            })
+            .is_ok()
+    {
+        return Ok(());
+    }
+    let display = parent.display(cx);
+    let available = display
+        .as_ref()
+        .map(|d| d.visible_bounds().size)
+        .unwrap_or(size(px(1024.), px(768.)));
+    let bounds = Bounds::centered(
+        display.as_ref().map(|d| d.id()),
+        size(
+            px(940.).min(available.width),
+            px(640.).min(available.height * 0.9),
+        ),
+        cx,
+    );
+    let mut options = window_options(
+        format!("设备工具 · {serial} — DroidPilot"),
+        bounds,
+        size(px(650.), px(410.)),
+    );
+    options.display_id = display.map(|d| d.id());
+    let handle = cx.open_window(options, |w, cx| {
+        style::watch_appearance(w, cx);
+        cx.new(|cx| DeviceTools::new(serial, tab, w, cx))
+    })?;
+    cx.global_mut::<Desktop>()
+        .tools
+        .insert(serial.to_owned(), handle);
+    Ok(())
+}
+
+fn window_options(title: String, bounds: Bounds<Pixels>, min: Size<Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(min),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            ..Default::default()
+        }),
+        app_id: Some("com.gs.droidpilot".into()),
+        ..Default::default()
+    }
+}
+
+fn show_manager(cx: &mut App) -> gpui::Result<()> {
+    if let Some(handle) = cx.global::<Desktop>().manager
+        && handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    {
+        return Ok(());
+    }
+    let bounds = Bounds::centered(None, size(px(720.), px(540.)), cx);
+    let options = window_options(
+        "DroidPilot · 设备管理".into(),
+        bounds,
+        size(px(500.), px(330.)),
+    );
+    let handle = cx.open_window(options, |w, cx| {
+        style::watch_appearance(w, cx);
+        cx.new(Manager::new)
+    })?;
+    cx.global_mut::<Desktop>().manager = Some(handle);
+    Ok(())
+}
+
+fn open_device(device: AdbDevice, parent: &Window, cx: &mut App) -> gpui::Result<()> {
+    if let Some(handle) = cx.global::<Desktop>().devices.get(&device.serial).copied()
+        && handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    {
+        return Ok(());
+    }
+    if device.status != "device" {
+        return Ok(());
+    }
+    let serial = device.serial.clone();
+    let title = format!(
+        "{} · {} — DroidPilot",
+        device.model.as_deref().unwrap_or("Android"),
+        serial
+    );
+    let display = parent.display(cx);
+    let mut bounds = Bounds::centered(
+        display.as_ref().map(|d| d.id()),
+        size(px(430.), px(600.)),
+        cx,
+    );
+    let offset = px((cx.global::<Desktop>().devices.len() % 5) as f32 * 28.);
+    if let Some(display) = &display {
+        let area = display.visible_bounds();
+        bounds.size.height = bounds.size.height.min(area.size.height * 0.85);
+        bounds.origin.x = (bounds.origin.x + offset)
+            .min(area.right() - bounds.size.width)
+            .max(area.left());
+        bounds.origin.y = (bounds.origin.y + offset)
+            .min(area.bottom() - bounds.size.height)
+            .max(area.top());
+    }
+    let mut options = window_options(title, bounds, size(px(245.), px(225.)));
+    options.display_id = display.map(|d| d.id());
+    let handle = cx.open_window(options, |window, cx| {
+        style::watch_appearance(window, cx);
+        cx.new(|cx| Mirror::new(device, window, cx))
+    })?;
+    cx.global_mut::<Desktop>().devices.insert(serial, handle);
+    Ok(())
+}
+
+fn save_preferences(prefs: Preferences, cx: &mut App) -> Result<(), String> {
+    let app = cx.global::<Desktop>();
+    prefs.save(&app.preferences_file)?;
+    if app.preferences.mode != prefs.mode {
+        cx.set_window_appearance(prefs.mode.appearance());
+    }
+    let palette = style::Palette::new(prefs.mode, prefs.accent, cx.window_appearance());
+    let app = cx.global_mut::<Desktop>();
+    let changed = app.palette != palette;
+    app.preferences = prefs;
+    app.preference_error = None;
+    app.palette = palette;
+    if changed {
+        palette.apply_input_colors(cx);
+        cx.defer(move |cx| {
+            for handle in cx.windows() {
+                let _ = handle.update(cx, |_, w, _| style::apply_chrome(w, palette));
+            }
+        });
+    }
+    cx.refresh_windows();
+    Ok(())
+}

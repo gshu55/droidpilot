@@ -1,0 +1,643 @@
+use crate::feedback::Toasts;
+use crate::settings::Settings;
+use crate::{Desktop, open_device, open_tools, style::*, terminal::Terminal, workspace::Tab};
+use droidpilot_device::{AdbDevice, list_devices};
+use gpui::{prelude::*, *};
+use std::collections::HashMap;
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Page {
+    #[default]
+    Devices,
+    Terminal,
+    Settings,
+}
+
+pub struct Manager {
+    pub devices: Vec<AdbDevice>,
+    scanning: bool,
+    scanned: bool,
+    error: Option<String>,
+    page: Page,
+    settings: Option<Entity<Settings>>,
+    choosing_target: bool,
+    target: Option<String>,
+    terminals: HashMap<Option<String>, Entity<Terminal>>,
+    toasts: Toasts,
+}
+
+impl Manager {
+    pub(crate) fn stop_automation(
+        &self,
+        target: WindowHandle<crate::mirror::Mirror>,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = target.update(cx, |view, w, cx| view.finish_automation(w, cx));
+    }
+    pub fn open_terminal(
+        &mut self,
+        target: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.target = target.clone();
+        self.page = Page::Terminal;
+        self.choosing_target = false;
+        let terminal = self
+            .terminals
+            .entry(target.clone())
+            .or_insert_with(|| cx.new(|cx| Terminal::new(target, w, cx)));
+        w.focus(&terminal.read(cx).focus.clone(), cx);
+        cx.notify();
+    }
+
+    pub fn open_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.settings
+            .get_or_insert_with(|| cx.new(|cx| Settings::new(w, self.toasts.clone(), cx)));
+        self.choosing_target = false;
+        self.page = Page::Settings;
+        cx.notify();
+    }
+
+    fn navigation(&self, page: Page, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = Palette::get(cx);
+        let active = self.page == page;
+        let (id, label, symbol) = match page {
+            Page::Devices => ("main-manager", "设备管理", Icon::Devices),
+            Page::Terminal => ("main-terminal", "终端", Icon::Terminal),
+            Page::Settings => ("main-settings", "设置", Icon::Settings),
+        };
+        let fg = if active { theme.accent } else { theme.muted };
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(32.))
+            .px(px(11.))
+            .rounded(px(CONTROL_RADIUS))
+            .text_color(rgb(fg))
+            .text_size(px(12.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(active, |d| d.bg(rgb(theme.tint)))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(theme.tint)))
+            .child(icon(symbol, 15., fg))
+            .child(label)
+            .on_click(cx.listener(move |v, _, w, cx| match page {
+                Page::Terminal => v.open_terminal(v.target.clone(), w, cx),
+                Page::Settings => v.open_settings(w, cx),
+                Page::Devices => {
+                    v.page = page;
+                    v.choosing_target = false;
+                    cx.notify();
+                }
+            }))
+    }
+
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let mut manager = Self {
+            devices: Vec::new(),
+            scanning: false,
+            scanned: false,
+            error: None,
+            page: Page::Devices,
+            settings: None,
+            choosing_target: false,
+            target: None,
+            terminals: HashMap::new(),
+            toasts: Toasts::new(cx),
+        };
+        manager.scan(cx);
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                if view.update(cx, |manager, cx| manager.scan(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        manager
+    }
+
+    fn scan(&mut self, cx: &mut Context<Self>) {
+        if self.scanning {
+            return;
+        }
+        self.scanning = true;
+        cx.notify();
+        let result = cx.background_executor().spawn(async { list_devices() });
+        cx.spawn(async move |view, cx| {
+            let result = result.await;
+            let _ = view.update(cx, |manager, cx| {
+                manager.scanning = false;
+                manager.scanned = true;
+                match result {
+                    Ok(mut devices) => {
+                        // Keep a disconnected open window reachable under its original serial.
+                        for known in &manager.devices {
+                            if cx.global::<Desktop>().devices.contains_key(&known.serial)
+                                && !devices.iter().any(|row| row.serial == known.serial)
+                            {
+                                let mut offline = known.clone();
+                                offline.status = "offline".into();
+                                devices.push(offline);
+                            }
+                        }
+                        devices.sort_by(|a, b| a.model.cmp(&b.model).then(a.serial.cmp(&b.serial)));
+                        manager.devices = devices;
+                        manager.error = None;
+                    }
+                    Err(error) => manager.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open(&mut self, device: AdbDevice, window: &Window, cx: &mut Context<Self>) {
+        if let Err(err) = open_device(device, window, cx) {
+            self.toasts.show(err.to_string(), cx);
+        }
+        cx.notify();
+    }
+
+    fn row(&self, device: &AdbDevice, label: &str, cx: &mut Context<Self>) -> Div {
+        let theme = Palette::get(cx);
+        let opened = cx.global::<Desktop>().devices.contains_key(&device.serial);
+        let mirror = cx.global::<Desktop>().devices.get(&device.serial).copied();
+        let automation = mirror.and_then(|window| window.read(cx).ok()?.automation_status());
+        let ready = device.status == "device";
+        let (status, color) = match device.status.as_str() {
+            "device" if opened => ("已打开", theme.accent),
+            "device" => ("在线", theme.accent),
+            "unauthorized" => ("待授权", theme.muted),
+            "offline" => ("离线", theme.muted),
+            _ => (device.status.as_str(), theme.muted),
+        };
+        let child = device.clone();
+        let serial = device.serial.clone();
+        let action = if ready || opened {
+            button(
+                theme,
+                SharedString::from(format!("open-{}", device.serial)),
+                if opened {
+                    "定位窗口"
+                } else {
+                    "打开投屏"
+                },
+                Icon::Open,
+                !opened,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.open(child.clone(), window, cx)))
+            .into_any_element()
+        } else {
+            div()
+                .w(px(88.))
+                .text_center()
+                .text_size(px(11.))
+                .text_color(rgb(theme.muted))
+                .child(if device.status == "unauthorized" {
+                    "请在设备上授权"
+                } else {
+                    "等待设备连接"
+                })
+                .into_any_element()
+        };
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .px(px(12.))
+            .py(px(14.))
+            .border_b_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.surface))
+            .child(
+                div()
+                    .size(px(44.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(CONTROL_RADIUS))
+                    .bg(rgb(if ready { theme.tint } else { theme.paper }))
+                    .child(icon(
+                        Icon::Phone,
+                        25.,
+                        if ready { theme.accent } else { theme.muted },
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(15.))
+                            .child(
+                                device
+                                    .model
+                                    .clone()
+                                    .unwrap_or_else(|| "Android 设备".into()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .text_size(px(11.))
+                            .text_color(rgb(theme.muted))
+                            .child(crate::device_id::serial_label(&device.serial, label, theme))
+                            .child(div().truncate().child(transport(device))),
+                    )
+                    .when_some(automation.clone(), |details, progress| {
+                        details.child(
+                            div()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(rgb(theme.accent))
+                                .child(progress),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(11.))
+                    .text_color(rgb(color))
+                    .child(dot(color))
+                    .child(status.to_owned()),
+            )
+            .when_some(mirror.filter(|_| automation.is_some()), |row, target| {
+                row.child(
+                    square_button(
+                        SharedString::from(format!("stop-{}", device.serial)),
+                        "停止此设备的自动操作",
+                        30.,
+                    )
+                    .child(icon(Icon::Stop, 14., theme.accent))
+                    .bg(rgb(theme.tint))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |manager, _, _, cx| {
+                        manager.stop_automation(target, cx);
+                    })),
+                )
+            })
+            .when(ready, |row| {
+                row.child(
+                    button(
+                        theme,
+                        SharedString::from(format!("files-{serial}")),
+                        "文件",
+                        Icon::Folder,
+                        false,
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        if let Err(e) = open_tools(&serial, Tab::Files, w, cx) {
+                            v.toasts.show(e.to_string(), cx);
+                        }
+                    })),
+                )
+            })
+            .child(action)
+    }
+}
+
+fn transport(device: &AdbDevice) -> &'static str {
+    if device.serial.starts_with("emulator-") {
+        "模拟器"
+    } else if !device.usb
+        && (device.serial.contains("._adb")
+            || device
+                .serial
+                .rsplit_once(':')
+                .is_some_and(|(_, p)| p.parse::<u16>().is_ok()))
+    {
+        "无线"
+    } else {
+        "USB"
+    }
+}
+
+impl Manager {
+    fn content(&self, cx: &mut Context<Self>) -> Div {
+        let theme = Palette::get(cx);
+        let opened = &cx.global::<Desktop>().devices;
+        let open_count = opened.len();
+        let online = self.devices.iter().filter(|d| d.status == "device").count();
+        let remaining: Vec<_> = self
+            .devices
+            .iter()
+            .filter(|d| d.status == "device" && !opened.contains_key(&d.serial))
+            .cloned()
+            .collect();
+        let summary = format!("{online} 个在线连接   ·   {open_count} 个投屏窗口");
+        let empty = if !self.scanned {
+            "正在查找 Android 设备…"
+        } else if self.error.is_some() {
+            "暂时无法读取设备列表"
+        } else {
+            "还没有连接的设备"
+        };
+
+        let root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .font_family(typeface())
+            .bg(rgb(theme.paper))
+            .text_color(rgb(theme.ink))
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(57.))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(24.))
+                    .bg(rgb(theme.surface))
+                    .border_b_1()
+                    .border_color(rgb(theme.line))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .size(px(30.))
+                                    .rounded(px(CONTROL_RADIUS))
+                                    .bg(rgb(theme.primary))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(Icon::Phone, 21., theme.on_primary)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(theme.ink))
+                                    .text_size(px(18.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("DroidPilot"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(3.))
+                            .child(self.navigation(Page::Devices, cx))
+                            .child(self.navigation(Page::Terminal, cx))
+                            .child(self.navigation(Page::Settings, cx)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(theme.muted))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .child(dot(if self.error.is_some() {
+                                theme.muted
+                            } else {
+                                theme.accent
+                            }))
+                            .child(if self.error.is_some() {
+                                "ADB 异常"
+                            } else if !self.scanned {
+                                "正在检测 ADB"
+                            } else {
+                                "ADB 就绪"
+                            }),
+                    ),
+            );
+        if self.page == Page::Settings {
+            return root.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.settings.as_ref().unwrap().clone()),
+            );
+        }
+        if self.page == Page::Terminal {
+            let choices = std::iter::once((None, "本机".to_owned())).chain(
+                self.devices
+                    .iter()
+                    .filter(|d| d.status == "device")
+                    .map(|d| {
+                        (
+                            Some(d.serial.clone()),
+                            format!("{} · {}", d.model.as_deref().unwrap_or("Android"), d.serial),
+                        )
+                    }),
+            );
+            let picker = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .px(px(15.))
+                .gap(px(9.))
+                .h(px(41.))
+                .border_b_1()
+                .border_color(rgb(theme.line))
+                .bg(rgb(theme.paper))
+                .child(
+                    div()
+                        .text_color(rgb(theme.muted))
+                        .text_size(px(12.))
+                        .child("默认目标"),
+                )
+                .child(
+                    div()
+                        .id("terminal-target")
+                        .cursor_pointer()
+                        .rounded(px(CONTROL_RADIUS))
+                        .bg(rgb(theme.surface))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .px(px(9.))
+                        .py(px(3.))
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.accent))
+                        .child(format!("{}  ▾", self.target.as_deref().unwrap_or("本机")))
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.choosing_target = !v.choosing_target;
+                            cx.notify();
+                        })),
+                );
+            return root
+                .child(picker)
+                .when(self.choosing_target, |d| {
+                    d.child(
+                        div()
+                            .id("main-target-options")
+                            .max_h(px(132.))
+                            .overflow_y_scroll()
+                            .bg(rgb(theme.surface))
+                            .px(px(15.))
+                            .children(choices.map(|(target, label)| {
+                                div()
+                                    .id(SharedString::from(format!("target-{label}")))
+                                    .cursor_pointer()
+                                    .px(px(7.))
+                                    .py(px(5.))
+                                    .text_size(px(12.))
+                                    .hover(move |s| s.bg(rgb(theme.tint)))
+                                    .child(label)
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        v.open_terminal(target.clone(), w, cx)
+                                    }))
+                            })),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.terminals[&self.target].clone()),
+                );
+        }
+        let labels = crate::device_id::labels(&self.devices);
+        let rows: Vec<_> = self
+            .devices
+            .iter()
+            .map(|device| self.row(device, &labels[device.serial.as_str()], cx))
+            .collect();
+        root.child(
+            div()
+                .px(px(24.))
+                .py(px(20.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.))
+                        .child(
+                            div()
+                                .text_size(px(25.))
+                                .font_weight(FontWeight::BOLD)
+                                .child("设备管理"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(theme.muted))
+                                .child(summary),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .when(remaining.len() > 1, |row| {
+                            row.child(
+                                button(theme, "open-all", "全部打开", Icon::Devices, true)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        for device in &remaining {
+                                            this.open(device.clone(), window, cx);
+                                        }
+                                    })),
+                            )
+                        })
+                        .child(
+                            button(theme, "refresh", "刷新", Icon::Refresh, false)
+                                .on_click(cx.listener(|this, _, _, cx| this.scan(cx))),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .mx(px(24.))
+                .mb(px(21.))
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .border_1()
+                .border_color(rgb(theme.line))
+                .rounded(px(CONTROL_RADIUS))
+                .bg(rgb(theme.surface))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h(px(35.))
+                        .px(px(16.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme.muted))
+                        .bg(rgb(theme.paper))
+                        .child("设备列表"),
+                )
+                .when_some(self.error.clone(), |list, e| {
+                    list.child(
+                        div()
+                            .px(px(16.))
+                            .py(px(8.))
+                            .bg(rgb(theme.tint))
+                            .text_size(px(12.))
+                            .child(e),
+                    )
+                })
+                .when(rows.is_empty(), |list| {
+                    list.child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(10.))
+                            .p(px(14.))
+                            .child(icon(Icon::Devices, 34., theme.muted))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(empty))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme.muted))
+                                    .text_center()
+                                    .child("连接 USB 并允许调试，或使用 ADB 连接无线设备。"),
+                            ),
+                    )
+                })
+                .when(!rows.is_empty(), |list| {
+                    list.child(
+                        div()
+                            .id("device-list")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .children(rows),
+                    )
+                }),
+        )
+    }
+}
+
+impl Render for Manager {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.content(cx).relative().child(self.toasts.clone())
+    }
+}

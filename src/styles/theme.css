@@ -1,4 +1,5 @@
 :root {
+  --control-radius: 6px;
   --font-main: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-code: "Cascadia Code", "Consolas", monospace;
   --text-main: #0f172a;
@@ -990,8 +991,18 @@ html.mirror-window-bg #app {
 }
 
 .option-text {
-  overflow-wrap: anywhere;
+  display: grid;
+  min-width: 0;
+  text-align: start;
 }
+
+.option-text strong, .option-text small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.option-text small { color: var(--text-sub); }
 
 .device-empty {
   padding: 8px;
@@ -1042,7 +1053,7 @@ html.mirror-window-bg #app {
 
 .btn {
   border: 1px solid var(--control-border);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   min-height: 34px;
   padding: 7px 10px;
   background: var(--control-bg);
@@ -1630,8 +1641,7 @@ html.mirror-window-bg #app {
 :root[data-theme="dark"] .mirror-tabbar,
 :root[data-theme="dark"] .command-picker-panel,
 :root[data-theme="dark"] .terminal-pane,
-:root[data-theme="dark"] .text-preview-head,
-:root[data-theme="dark"] .delete-confirm-dialog {
+:root[data-theme="dark"] .text-preview-head {
   background: var(--surface-solid);
   border-color: var(--border);
   color: var(--text-main);
@@ -1654,8 +1664,6 @@ html.mirror-window-bg #app {
 
 :root[data-theme="dark"] .device-option,
 :root[data-theme="dark"] .command-picker-item,
-:root[data-theme="dark"] .file-tree-item,
-:root[data-theme="dark"] .delete-confirm-path,
 :root[data-theme="dark"] .mirror-empty-shortcut-row,
 :root[data-theme="dark"] .about-item,
 :root[data-theme="dark"] .settings-shortcut-item {

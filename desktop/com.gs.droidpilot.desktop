@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=DroidPilot
+Comment=Manage and control Android devices
+Comment[zh_CN]=管理 Android 设备、投屏与文件传输
+Exec=droidpilot-desktop
+Icon=com.gs.droidpilot
+Terminal=false
+Categories=Utility;
+StartupWMClass=com.gs.droidpilot

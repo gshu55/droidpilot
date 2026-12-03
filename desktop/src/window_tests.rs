@@ -1,0 +1,1105 @@
+//! Opt-in test for the native Windows renderer and two disposable Android emulators.
+use super::Mirror;
+use crate::{
+    Desktop, initialize_at, open_device, open_tools,
+    storage::Location,
+    stream::Streams,
+    style::Mode,
+    transfers::{ApkChoice, Job, Preferences, State, Transfers},
+    workspace::Tab,
+};
+use droidpilot_device::{AdbDevice, list_devices, run_adb};
+use gpui::{
+    App, AppContext, AsyncApp, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+    PlatformInput, Point, QuitMode, Render, Window, WindowHandle, point, px,
+};
+use std::{
+    cell::RefCell,
+    io,
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+fn ensure(condition: bool, message: &str) -> gpui::Result<()> {
+    if condition {
+        Ok(())
+    } else {
+        Err(io::Error::other(message).into())
+    }
+}
+
+fn foreground(serial: &str) -> gpui::Result<String> {
+    let out = run_adb(&["-s", serial, "shell", "dumpsys", "activity", "activities"])
+        .map_err(io::Error::other)?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .find(|line| line.contains("mResumedActivity:") || line.contains("topResumedActivity="))
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other("missing resumed activity").into())
+}
+
+async fn ready(handle: WindowHandle<Mirror>, cx: &mut AsyncApp) -> gpui::Result<()> {
+    let start = Instant::now();
+    loop {
+        let (painted, error) = handle.read_with(cx, |view, _| {
+            (view.drawn.borrow().is_some(), view.error.clone())
+        })?;
+        if let Some(error) = error {
+            return Err(io::Error::other(error).into());
+        }
+        if painted {
+            return Ok(());
+        }
+        ensure(
+            start.elapsed() < Duration::from_secs(35),
+            "timed out waiting for the first painted frame",
+        )?;
+        cx.background_executor()
+            .timer(Duration::from_millis(60))
+            .await;
+    }
+}
+
+pub(crate) fn save_preview<V: Render>(
+    handle: WindowHandle<V>,
+    name: &str,
+    cx: &mut AsyncApp,
+) -> gpui::Result<()> {
+    cx.update_window(handle.into(), |_, win, cx| win.draw(cx).clear(cx))?;
+    let image = handle.update(cx, |_, win, _| win.render_to_image())??;
+    ensure(
+        image.width() > 100 && image.height() > 100,
+        "empty window preview",
+    )?;
+    if let Some(dir) = std::env::var_os("DROIDPILOT_PREVIEW_DIR") {
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir)?;
+        image.save(dir.join(name))?;
+    }
+    if matches!(name, "portrait.png" | "landscape.png") {
+        let bright = image
+            .enumerate_pixels()
+            .filter(|(x, _, p)| *x < image.width() * 4 / 5 && *p.0[..3].iter().max().unwrap() > 75)
+            .count();
+        ensure(
+            bright > (image.width() * image.height() / 100) as usize,
+            "device picture missing from rendered window",
+        )?;
+    }
+    Ok(())
+}
+
+fn move_pointer(win: &mut Window, position: Point<Pixels>, cx: &mut App) {
+    win.dispatch_event(
+        PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Default::default(),
+        }),
+        cx,
+    );
+}
+
+pub(crate) fn click_at<V: Render>(
+    handle: WindowHandle<V>,
+    position: Point<Pixels>,
+    cx: &mut AsyncApp,
+) -> gpui::Result<()> {
+    click_count_at(handle, position, 1, cx)
+}
+
+pub(crate) fn click_count_at<V: Render>(
+    handle: WindowHandle<V>,
+    position: Point<Pixels>,
+    click_count: usize,
+    cx: &mut AsyncApp,
+) -> gpui::Result<()> {
+    cx.update_window(handle.into(), |_, win, cx| {
+        // A real window can throttle frames while another native window covers it.
+        win.draw(cx).clear(cx);
+        move_pointer(win, position, cx);
+        win.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Default::default(),
+                click_count,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        win.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Default::default(),
+                click_count,
+            }),
+            cx,
+        );
+    })
+}
+
+fn click_home(handle: WindowHandle<Mirror>, in_video: bool, cx: &mut AsyncApp) -> gpui::Result<()> {
+    let position = handle.update(cx, |mirror, win, _| {
+        if in_video && let Some(frame) = mirror.drawn.borrow().as_ref() {
+            let area = frame.bounds;
+            point(
+                area.left() + area.size.width * 0.5,
+                area.top() + area.size.height * 0.965,
+            )
+        } else {
+            point(
+                win.viewport_size().width - px(crate::style::RAIL_WIDTH * 0.5),
+                px(70.),
+            )
+        }
+    })?;
+    click_at(handle, position, cx)
+}
+
+pub(crate) fn key<V: Render>(
+    handle: WindowHandle<V>,
+    key: &'static str,
+    cx: &mut AsyncApp,
+) -> gpui::Result<()> {
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.draw(cx).clear(cx);
+        w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+    })
+}
+
+pub(crate) fn type_text(text: &str, win: &mut Window, cx: &mut App) {
+    for ch in text.chars() {
+        let key = ch.to_string();
+        win.dispatch_keystroke(
+            Keystroke {
+                modifiers: Default::default(),
+                key: key.clone(),
+                key_char: Some(key),
+            },
+            cx,
+        );
+    }
+}
+
+async fn wait_for_home(serial: &str, cx: &mut AsyncApp) -> gpui::Result<()> {
+    let start = Instant::now();
+    loop {
+        let activity = foreground(serial)
+            .map_err(|e| e.to_string())
+            .unwrap_or_else(|e| e);
+        if activity.to_ascii_lowercase().contains("launcher") {
+            break;
+        }
+        ensure(
+            start.elapsed() < Duration::from_secs(8),
+            &format!("Home did not reach {serial}: {activity}"),
+        )?;
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+    }
+    Ok(())
+}
+
+async fn scenario(devices: [AdbDevice; 2], cx: &mut AsyncApp) -> gpui::Result<()> {
+    let manager = cx.update(|cx| cx.global::<Desktop>().manager.unwrap());
+    for device in &devices {
+        manager.update(cx, |_, window, cx| open_device(device.clone(), window, cx))??;
+    }
+    let [a, b] = cx.update(|cx| {
+        devices
+            .each_ref()
+            .map(|d| cx.global::<Desktop>().devices[&d.serial])
+    });
+    ready(a, cx).await?;
+    ready(b, cx).await?;
+    manager.update(cx, |_, window, cx| {
+        open_device(devices[0].clone(), window, cx)
+    })??;
+    ensure(
+        cx.update(|cx| {
+            cx.windows().len() == 3
+                && cx.global::<Desktop>().devices[&devices[0].serial].window_id() == a.window_id()
+        }),
+        "duplicate window opened",
+    )?;
+    save_preview(manager, "devices.png", cx)?;
+    cx.background_executor()
+        .timer(Duration::from_millis(350))
+        .await;
+    save_preview(a, "portrait.png", cx)?;
+    save_preview(b, "landscape.png", cx)?;
+    if std::env::var_os("DROIDPILOT_PREVIEW_DIR").is_some() {
+        cx.update_window(a.into(), |_, win, cx| {
+            win.draw(cx).clear(cx);
+            let x = win.viewport_size().width - px(crate::style::RAIL_WIDTH * 0.5);
+            move_pointer(win, point(x, px(142.)), cx);
+        })?;
+        cx.background_executor()
+            .timer(Duration::from_millis(800))
+            .await;
+        save_preview(a, "toolbar-hover.png", cx)?;
+    }
+    let mode = run_adb(&[
+        "-s",
+        &devices[0].serial,
+        "shell",
+        "settings",
+        "get",
+        "secure",
+        "navigation_mode",
+    ])
+    .map_err(io::Error::other)?;
+    let windows = run_adb(&[
+        "-s",
+        &devices[0].serial,
+        "shell",
+        "dumpsys",
+        "window",
+        "windows",
+    ])
+    .map_err(io::Error::other)?;
+    let has_nav_bar = String::from_utf8_lossy(&windows.stdout)
+        .lines()
+        .any(|line| line.contains("Window{") && line.contains("NavigationBar"));
+    let portrait_nav = has_nav_bar
+        && a.read_with(cx, |v, _| {
+            v.picture
+                .as_ref()
+                .is_some_and(|f| f.size(0).height > f.size(0).width)
+        })?
+        && String::from_utf8_lossy(&mode.stdout).trim() == "0";
+    click_home(a, portrait_nav, cx)?;
+    println!(
+        "First Home input used {}",
+        if portrait_nav {
+            "a tap inside the scaled Android picture"
+        } else {
+            "the device toolbar"
+        }
+    );
+    wait_for_home(&devices[0].serial, cx).await?;
+    ensure(
+        foreground(&devices[1].serial)?.contains("com.android.settings"),
+        "input crossed windows",
+    )?;
+    a.update(cx, |_, win, _| win.remove_window())?;
+    cx.background_executor()
+        .timer(Duration::from_millis(200))
+        .await;
+    ensure(
+        cx.update(|cx| cx.global::<Desktop>().devices.len() == 1),
+        "closed window retained",
+    )?;
+    click_home(b, false, cx)?;
+    wait_for_home(&devices[1].serial, cx).await?;
+    manager.update(cx, |_, win, cx| open_device(devices[0].clone(), win, cx))??;
+    let reopened = cx.update(|cx| cx.global::<Desktop>().devices[&devices[0].serial]);
+    ensure(
+        reopened.window_id() != a.window_id(),
+        "stale window reused after close",
+    )?;
+    ready(reopened, cx).await?;
+    if let Some(apk) = std::env::var_os("DROIDPILOT_TEST_APK") {
+        file_and_terminal_windows(&devices, reopened, PathBuf::from(apk), cx).await?;
+    }
+    if std::env::var_os("DROIDPILOT_TEST_CONTROLS").is_some() {
+        hidden_rotation(reopened, b, &devices[0].serial, cx).await?;
+        device_controls(&devices, reopened, b, cx).await?;
+    }
+    if let Some(apk) = std::env::var_os("DROIDPILOT_TEST_GESTURES_APK") {
+        // The media-controls scenario closes the second mirror to test MP4 finalization.
+        manager.update(cx, |_, w, cx| open_device(devices[1].clone(), w, cx))??;
+        let second = cx.update(|cx| cx.global::<Desktop>().devices[&devices[1].serial]);
+        ready(second, cx).await?;
+        gesture_windows(&devices, reopened, second, PathBuf::from(apk), cx).await?;
+    }
+    println!(
+        "Two device windows painted, duplicate activated, Home isolated, survivor controlled, closed device reopened."
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a Windows desktop and two disposable ADB emulators"]
+fn live_windows() {
+    let serials = std::env::var("DROIDPILOT_TEST_SERIALS").unwrap();
+    let ids: Vec<_> = serials.split(',').map(str::trim).collect();
+    assert!(ids.len() == 2 && ids[0] != ids[1] && ids.iter().all(|id| id.starts_with("emulator-")));
+    let roster = list_devices().unwrap();
+    let devices = [ids[0], ids[1]].map(|id| {
+        roster
+            .iter()
+            .find(|d| d.serial == id && d.status == "device")
+            .unwrap()
+            .clone()
+    });
+    for d in &devices {
+        for args in [
+            vec!["shell", "input", "keyevent", "KEYCODE_WAKEUP"],
+            vec!["shell", "wm", "dismiss-keyguard"],
+            vec![
+                "shell",
+                "am",
+                "start",
+                "-W",
+                "-a",
+                "android.settings.SETTINGS",
+            ],
+        ] {
+            let mut command = vec!["-s", d.serial.as_str()];
+            command.extend(args);
+            assert!(run_adb(&command).unwrap().status.success());
+        }
+        assert!(
+            foreground(&d.serial)
+                .unwrap()
+                .contains("com.android.settings")
+        );
+    }
+    let streams = Rc::new(RefCell::new(Streams::default()));
+    let jobs = streams.clone();
+    let (report, result) = std::sync::mpsc::channel();
+    gpui_platform::application()
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(move |cx| {
+            let config = tempfile::tempdir().unwrap();
+            initialize_at(cx, jobs, config.path().join("preferences.json"));
+            crate::show_manager(cx).unwrap();
+            cx.spawn(async move |cx| {
+                let _keep_config = config;
+                let verdict = scenario(devices, cx).await.map_err(|e| e.to_string());
+                report.send(verdict).unwrap();
+                cx.update(|cx| {
+                    for window in cx.windows() {
+                        window.update(cx, |_, w, _| w.remove_window()).unwrap();
+                    }
+                });
+            })
+            .detach();
+        });
+    streams.borrow_mut().shutdown();
+    result.recv().unwrap().unwrap();
+}
+
+async fn tick(cx: &AsyncApp) {
+    cx.background_executor()
+        .timer(Duration::from_millis(120))
+        .await;
+}
+
+#[path = "gesture_window_tests.rs"]
+mod gestures;
+use gestures::gesture_windows;
+
+fn device_output(serial: &str, args: &[&str]) -> gpui::Result<String> {
+    let mut command = vec!["-s", serial];
+    command.extend_from_slice(args);
+    let out = run_adb(&command).map_err(io::Error::other)?;
+    ensure(out.status.success(), &String::from_utf8_lossy(&out.stderr))?;
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+fn volume(serial: &str) -> gpui::Result<u32> {
+    let text = device_output(
+        serial,
+        &[
+            "shell",
+            "cmd",
+            "media_session",
+            "volume",
+            "--stream",
+            "3",
+            "--get",
+        ],
+    )?;
+    let value = text
+        .split("volume is ")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .ok_or_else(|| io::Error::other(text.clone()))?;
+    Ok(value.parse()?)
+}
+
+fn click_rail(handle: WindowHandle<Mirror>, y: f32, cx: &mut AsyncApp) -> gpui::Result<()> {
+    let pos = handle.update(cx, |_, win, _| {
+        point(
+            win.viewport_size().width - px(crate::style::RAIL_WIDTH * 0.5),
+            px(y),
+        )
+    })?;
+    click_at(handle, pos, cx)
+}
+
+fn mirror_size(win: WindowHandle<Mirror>, cx: &AsyncApp) -> gpui::Result<(u16, u16)> {
+    win.read_with(cx, |v, _| v.picture.as_deref().map(super::dimensions))?
+        .ok_or_else(|| io::Error::other("no device picture").into())
+}
+
+async fn hidden_rotation(
+    win: WindowHandle<Mirror>,
+    peer: WindowHandle<Mirror>,
+    serial: &str,
+    cx: &mut AsyncApp,
+) -> gpui::Result<()> {
+    device_output(serial, &["shell", "wm", "user-rotation", "lock", "0"])?;
+    device_output(
+        serial,
+        &[
+            "shell",
+            "am",
+            "start",
+            "-W",
+            "-a",
+            "android.settings.SETTINGS",
+        ],
+    )?;
+    let start = Instant::now();
+    while mirror_size(win, cx)?.0 >= mirror_size(win, cx)?.1 {
+        ensure(
+            start.elapsed() < Duration::from_secs(8),
+            "expected portrait settings fixture",
+        )?;
+        tick(cx).await;
+    }
+    let size = mirror_size(win, cx)?;
+    win.update(cx, |_, w, _| w.minimize_window())?;
+    let start = Instant::now();
+    while win.update(cx, |_, w, _| w.is_visible())? {
+        ensure(
+            start.elapsed() < Duration::from_secs(6),
+            "minimize did not change visibility",
+        )?;
+        tick(cx).await;
+    }
+    ensure(
+        peer.update(cx, |_, w, _| w.is_visible())?,
+        "peer lost visibility",
+    )?;
+    device_output(serial, &["shell", "wm", "user-rotation", "lock", "1"])?;
+    let rotated = (size.1, size.0);
+    let start = Instant::now();
+    while win.read_with(cx, |v, _| v.frame_size)? != Some(rotated) {
+        ensure(
+            start.elapsed() < Duration::from_secs(10),
+            "hidden rotation not received",
+        )?;
+        tick(cx).await;
+    }
+    ensure(
+        mirror_size(win, cx)? == size,
+        "minimized mirror converted the rotated picture",
+    )?;
+    win.update(cx, |_, w, _| w.activate_window())?;
+    let start = Instant::now();
+    while mirror_size(win, cx)? != rotated {
+        ensure(
+            start.elapsed() < Duration::from_secs(8),
+            "restored window did not present latest picture",
+        )?;
+        tick(cx).await;
+    }
+    println!(
+        "Minimized mirror kept receiving geometry with no new display image. Restoring showed the rotated frame while the peer remained visible."
+    );
+    Ok(())
+}
+
+fn inspect_movie(path: &std::path::Path) -> gpui::Result<(u16, u16)> {
+    use openh264::{decoder::Decoder, formats::YUVSource};
+    let mut movie = mp4::read_mp4(std::fs::File::open(path)?)?;
+    let track = &movie.tracks()[&1];
+    let size = (track.width(), track.height());
+    ensure(
+        track.sample_count() > 0 && !movie.duration().is_zero(),
+        "empty MP4 track",
+    )?;
+    let mut annex_b = Vec::new();
+    for param in [
+        track.sequence_parameter_set()?,
+        track.picture_parameter_set()?,
+    ] {
+        annex_b.extend_from_slice(&[0, 0, 0, 1]);
+        annex_b.extend_from_slice(param);
+    }
+    let first = movie
+        .read_sample(1, 1)?
+        .ok_or_else(|| io::Error::other("missing first sample"))?;
+    ensure(first.is_sync, "MP4 does not start with a keyframe")?;
+    let mut data = first.bytes.as_ref();
+    while !data.is_empty() {
+        let length = u32::from_be_bytes(
+            data.get(..4)
+                .ok_or_else(|| io::Error::other("truncated AVC length"))?
+                .try_into()?,
+        ) as usize;
+        let nal = data
+            .get(4..4 + length)
+            .ok_or_else(|| io::Error::other("truncated AVC sample"))?;
+        annex_b.extend_from_slice(&[0, 0, 0, 1]);
+        annex_b.extend_from_slice(nal);
+        data = &data[4 + length..];
+    }
+    let mut decoder = Decoder::new()?;
+    let frame = decoder
+        .decode(&annex_b)?
+        .ok_or_else(|| io::Error::other("cannot decode the initial MP4 keyframe"))?;
+    ensure(
+        frame.dimensions() == (size.0.into(), size.1.into()),
+        "decoded frame and container size disagree",
+    )?;
+    println!(
+        "Playable {}: {}x{}, duration {:?}",
+        path.file_name().unwrap().to_string_lossy(),
+        size.0,
+        size.1,
+        movie.duration()
+    );
+    Ok(size)
+}
+
+async fn device_controls(
+    devices: &[AdbDevice; 2],
+    a: WindowHandle<Mirror>,
+    b: WindowHandle<Mirror>,
+    cx: &mut AsyncApp,
+) -> gpui::Result<()> {
+    let [first, second] = devices.each_ref().map(|d| d.serial.as_str());
+    let temp = tempfile::tempdir()?;
+    let previous = cx.update(|cx| cx.global::<Desktop>().preferences.clone());
+    let mut prefs = previous.clone();
+    prefs.computer = temp.path().into();
+    cx.update(|cx| crate::save_preferences(prefs, cx))
+        .map_err(io::Error::other)?;
+    for device in [first, second] {
+        device_output(device, &["shell", "wm", "user-rotation", "lock", "0"])?;
+        device_output(
+            device,
+            &[
+                "shell",
+                "am",
+                "start",
+                "-W",
+                "-a",
+                "android.settings.SETTINGS",
+            ],
+        )?;
+    }
+    let start = Instant::now();
+    loop {
+        let first = mirror_size(a, cx)?;
+        let second = mirror_size(b, cx)?;
+        if first.1 > first.0 && second.1 > second.0 {
+            break;
+        }
+        ensure(
+            start.elapsed() < Duration::from_secs(8),
+            "expected portrait fixtures after rotation lock",
+        )?;
+        tick(cx).await;
+    }
+    a.update(cx, |_, w, _| {
+        w.activate_window();
+        w.resize(gpui::size(px(440.), px(600.)));
+    })?;
+    tick(cx).await;
+    let size_a = mirror_size(a, cx)?;
+    let size_b = mirror_size(b, cx)?;
+    let gain_b = volume(second)?;
+    device_output(
+        first,
+        &[
+            "shell",
+            "cmd",
+            "media_session",
+            "volume",
+            "--stream",
+            "3",
+            "--set",
+            "8",
+            "--show",
+        ],
+    )?;
+    // Let Android finish showing its volume panel before measuring individual key presses.
+    cx.background_executor()
+        .timer(Duration::from_millis(800))
+        .await;
+    for (row, wanted) in [(298., 9), (336., 8), (374., 0), (374., 8)] {
+        click_rail(a, row, cx)?;
+        let start = Instant::now();
+        loop {
+            let actual = volume(first)?;
+            if actual == wanted {
+                break;
+            }
+            ensure(
+                start.elapsed() < Duration::from_secs(4),
+                &format!("volume expected {wanted}, got {actual}"),
+            )?;
+            tick(cx).await;
+        }
+    }
+    ensure(volume(second)? == gain_b, "volume crossed devices")?;
+    let sensor = |id: &str| device_output(id, &["emu", "sensor", "get", "acceleration"]);
+    let original = sensor(first)?;
+    let other = sensor(second)?;
+    ensure(
+        original.contains("acceleration =") && other.contains("acceleration ="),
+        "test requires an emulator console with an accelerometer",
+    )?;
+    click_rail(a, 180., cx)?;
+    let mut saw_pulse = false;
+    let start = Instant::now();
+    loop {
+        saw_pulse |= sensor(first)? != original;
+        if !a.read_with(cx, |v, _| v.shaking)? {
+            break;
+        }
+        ensure(start.elapsed() < Duration::from_secs(6), "shake timed out")?;
+        cx.background_executor()
+            .timer(Duration::from_millis(25))
+            .await;
+    }
+    ensure(
+        saw_pulse && sensor(first)? == original && sensor(second)? == other,
+        "shake pulse, restoration or isolation failed",
+    )?;
+    click_rail(a, 252., cx)?;
+    click_rail(b, 252., cx)?;
+    ensure(
+        a.read_with(cx, |v, _| v.recording.is_some())?
+            && b.read_with(cx, |v, _| v.recording.is_some())?,
+        "record buttons did not start both sessions",
+    )?;
+    cx.background_executor()
+        .timer(Duration::from_millis(1300))
+        .await;
+    // The last toolbar click targeted B. A must own keyboard focus before receiving Ctrl+S.
+    a.update(cx, |v, w, cx| {
+        w.activate_window();
+        w.focus(&v.focus, cx);
+    })?;
+    let start = Instant::now();
+    while !a.update(cx, |_, w, _| w.is_window_active())? {
+        ensure(
+            start.elapsed() < Duration::from_secs(5),
+            "screenshot window did not receive keyboard focus",
+        )?;
+        tick(cx).await;
+    }
+    cx.update_window(a.into(), |_, w, cx| {
+        w.dispatch_keystroke(Keystroke::parse("ctrl-s").unwrap(), cx);
+    })?;
+    let start = Instant::now();
+    let png = loop {
+        if let Some(png) = std::fs::read_dir(temp.path())?
+            .filter_map(Result::ok)
+            .map(|f| f.path())
+            .find(|p| p.extension().is_some_and(|e| e == "png"))
+        {
+            break png;
+        }
+        ensure(
+            start.elapsed() < Duration::from_secs(4),
+            "quick screenshot missing",
+        )?;
+        tick(cx).await;
+    };
+    let shot = image::open(png)?;
+    ensure(
+        (shot.width(), shot.height()) == (size_a.0.into(), size_a.1.into()),
+        "screenshot dimensions incorrect",
+    )?;
+    save_preview(a, "recording-toolbar.png", cx)?;
+    click_rail(a, 142., cx)?;
+    let start = Instant::now();
+    let rotated = loop {
+        let size = mirror_size(a, cx)?;
+        if size == (size_a.1, size_a.0) {
+            break size;
+        }
+        ensure(
+            start.elapsed() < Duration::from_secs(10),
+            "rotate button did not rotate the device stream",
+        )?;
+        tick(cx).await;
+    };
+    ensure(mirror_size(b, cx)? == size_b, "rotation crossed devices")?;
+    cx.background_executor()
+        .timer(Duration::from_millis(700))
+        .await;
+    save_preview(a, "recording-rotated.png", cx)?;
+    click_at(a, point(px(65.), px(20.)), cx)?; // Stop in the overlay while landscape rail is short
+    let start = Instant::now();
+    while a.read_with(cx, |v, _| v.recording.is_some())? {
+        ensure(
+            start.elapsed() < Duration::from_secs(6),
+            "stop overlay did not finalize recording",
+        )?;
+        tick(cx).await;
+    }
+    ensure(
+        b.read_with(cx, |v, _| v.recording.is_some())?,
+        "stopping A also stopped B",
+    )?;
+    b.update(cx, |_, w, _| w.remove_window())?;
+    let start = Instant::now();
+    let mut videos = loop {
+        let files: Vec<_> = std::fs::read_dir(temp.path())?
+            .filter_map(Result::ok)
+            .map(|f| f.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "mp4"))
+            .collect();
+        if files.len() >= 3 {
+            break files;
+        }
+        ensure(
+            start.elapsed() < Duration::from_secs(6),
+            &format!(
+                "expected 2 segments on A and 1 on B, found {files:?}; {:?}",
+                a.read_with(cx, |v, cx| v.toasts.message(cx))?
+            ),
+        )?;
+        tick(cx).await;
+    };
+    videos.sort();
+    let mut shapes_a = Vec::new();
+    let mut shapes_b = Vec::new();
+    for video in videos {
+        let size = inspect_movie(&video)?;
+        let name = video.file_name().unwrap().to_string_lossy();
+        if name.contains(first) {
+            shapes_a.push(size);
+        } else if name.contains(second) {
+            shapes_b.push(size);
+        }
+    }
+    ensure(
+        shapes_a.len() == 2
+            && shapes_a.contains(&size_a)
+            && shapes_a.contains(&rotated)
+            && shapes_b == [size_b],
+        "incorrect recording parts or targets",
+    )?;
+    cx.update(|cx| crate::save_preferences(previous, cx))
+        .map_err(io::Error::other)?;
+    println!(
+        "Verified per-device rotation, volume and mute, accelerometer pulses, PNG, and concurrent H.264 MP4 capture across rotation, stop and window close."
+    );
+    Ok(())
+}
+
+async fn queue_idle(queue: &gpui::Entity<Transfers>, cx: &mut AsyncApp) -> gpui::Result<()> {
+    let start = Instant::now();
+    while cx.update(|cx| {
+        queue
+            .read(cx)
+            .records
+            .iter()
+            .any(|r| matches!(r.state, State::Queued(_) | State::Running))
+    }) {
+        ensure(
+            start.elapsed() < Duration::from_secs(50),
+            "transfer queue timed out",
+        )?;
+        tick(cx).await;
+    }
+    Ok(())
+}
+
+async fn drop_files<V: Render>(
+    win: WindowHandle<V>,
+    paths: Vec<PathBuf>,
+    cx: &mut AsyncApp,
+) -> gpui::Result<()> {
+    use gpui::{ExternalPaths, FileDropEvent};
+    let position = point(px(42.), px(124.));
+    cx.update_window(win.into(), |_, w, cx| {
+        w.dispatch_event(
+            PlatformInput::FileDrop(FileDropEvent::Entered {
+                position,
+                paths: ExternalPaths(paths.into_iter().collect()),
+            }),
+            cx,
+        );
+    })?;
+    tick(cx).await;
+    cx.update_window(win.into(), |_, w, cx| {
+        w.dispatch_event(
+            PlatformInput::FileDrop(FileDropEvent::Pending { position }),
+            cx,
+        );
+        w.dispatch_event(
+            PlatformInput::FileDrop(FileDropEvent::Submit { position }),
+            cx,
+        );
+        w.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Ended), cx);
+    })?;
+    Ok(())
+}
+
+async fn probe_terminal<V: Render>(
+    handle: WindowHandle<V>,
+    path: &std::path::Path,
+    serial: Option<&str>,
+    cx: &mut AsyncApp,
+) -> gpui::Result<()> {
+    handle.update(cx, |_, w, _| w.activate_window())?;
+    cx.background_executor()
+        .timer(Duration::from_millis(1600))
+        .await;
+    let target = match serial {
+        Some(_) => "(adb get-serialno)",
+        None => "($env:ANDROID_SERIAL+'|'+((adb devices) -join [char]10))",
+    };
+    let command = format!(
+        "[IO.File]::WriteAllText('{}',((Get-Command adb).Source+'|'+{target})); adb version",
+        path.display().to_string().replace('\'', "''")
+    );
+    cx.update_window(handle.into(), |_, w, cx| {
+        type_text(&command, w, cx);
+        w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+    })?;
+    let start = Instant::now();
+    let data = loop {
+        if let Ok(s) = std::fs::read_to_string(path)
+            && s.contains('|')
+        {
+            break s;
+        }
+        if start.elapsed() > Duration::from_secs(15) {
+            save_preview(handle, "terminal-failure.png", cx)?;
+            return Err(
+                io::Error::other("integrated terminal did not execute typed command").into(),
+            );
+        }
+        tick(cx).await;
+    };
+    let (adb, actual) = data.split_once('|').unwrap();
+    let target_matches = match serial {
+        Some(serial) => actual.trim() == serial,
+        None => {
+            actual.starts_with("|List of devices attached")
+                && actual.lines().skip(1).any(|l| l.ends_with("\tdevice"))
+        }
+    };
+    ensure(
+        std::fs::canonicalize(adb)? == std::fs::canonicalize(droidpilot_device::get_adb_path())?
+            && target_matches,
+        &format!("terminal used unexpected ADB or serial: {data}"),
+    )
+}
+
+async fn file_and_terminal_windows(
+    devices: &[AdbDevice; 2],
+    mirror: WindowHandle<Mirror>,
+    apk: PathBuf,
+    cx: &mut AsyncApp,
+) -> gpui::Result<()> {
+    let pc = tempfile::tempdir()?;
+    let output = pc.path().join("receive");
+    std::fs::create_dir(&output)?;
+    let folder = pc.path().join("资料 ' folder");
+    std::fs::create_dir(&folder)?;
+    let sample = "notes ' 蓝.bin";
+    let bytes: Vec<_> = (0..8192).map(|i| (i * 23 % 251) as u8).collect();
+    std::fs::write(folder.join(sample), &bytes)?;
+    let [a, b] = devices.each_ref().map(|d| d.serial.as_str());
+    let root = format!(
+        "/sdcard/Download/Pilot-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_micros()
+    );
+    let dir_a = Location::device(a, &root);
+    let dir_b = Location::device(b, &root);
+    let map = io::Error::other;
+    let manager = cx.update(|cx| cx.global::<Desktop>().manager.unwrap());
+    cx.update(|cx| -> gpui::Result<()> {
+        let mut prefs = cx.global::<Desktop>().preferences.clone();
+        ensure(
+            prefs.mode == Mode::System && prefs.accent == crate::style::DEFAULT_BLUE,
+            "unexpected first-launch appearance",
+        )?;
+        prefs.set_directory(&dir_a);
+        prefs.set_directory(&dir_b);
+        prefs.set_directory(&Location::Computer(output.clone()));
+        Ok(crate::save_preferences(prefs, cx).map_err(map)?)
+    })?;
+    let qa = cx.update(|cx| Transfers::for_device(a, cx));
+    let qb = cx.update(|cx| Transfers::for_device(b, cx));
+    drop_files(
+        mirror,
+        vec![
+            folder.join(sample),
+            folder.clone(),
+            apk.clone(),
+            pc.path().join("missing.bin"),
+        ],
+        cx,
+    )
+    .await?;
+    queue_idle(&qa, cx).await?;
+    let decision = cx.update(|cx| {
+        let q = qa.read(cx);
+        for r in &q.records {
+            if let State::Finished(result) = &r.state {
+                println!("{}: {result:?}", r.name);
+            }
+        }
+        let ok = q
+            .records
+            .iter()
+            .filter(|r| matches!(r.state, State::Finished(Ok(_))))
+            .count();
+        let failed = q
+            .records
+            .iter()
+            .filter(|r| matches!(r.state, State::Finished(Err(_))))
+            .count();
+        let pending = q
+            .records
+            .iter()
+            .find(|r| matches!(r.state, State::ChooseApk(_)))
+            .map(|r| r.id);
+        (ok, failed, pending)
+    });
+    ensure(
+        decision.0 == 2 && decision.1 == 1 && decision.2.is_some(),
+        &format!("mixed file drop routing: {decision:?}"),
+    )?;
+    let tools = cx.update(|cx| cx.global::<Desktop>().tools[a]);
+    save_preview(tools, "transfers.png", cx)?;
+    cx.update(|cx| {
+        qa.update(cx, |q, cx| {
+            q.decide(decision.2.unwrap(), ApkChoice::Install, cx)
+        })
+    });
+    queue_idle(&qa, cx).await?;
+    let app = std::env::var("DROIDPILOT_TEST_PACKAGE")
+        .unwrap_or_else(|_| "test.droidpilot.transferfixture".to_owned());
+    for (id, wanted) in [(a, true), (b, false)] {
+        let pm = run_adb(&["-s", id, "shell", "pm", "path", &app]).map_err(map)?;
+        ensure(
+            String::from_utf8_lossy(&pm.stdout).contains("package:") == wanted,
+            "APK install target mismatch",
+        )?;
+    }
+    let sub = folder.file_name().unwrap().to_str().unwrap();
+    let src = dir_a.child(sub).map_err(map)?;
+    cx.update(|cx| {
+        qa.update(cx, |q, cx| {
+            q.submit(
+                [(
+                    Job::Copy {
+                        source: src,
+                        directory: dir_b.clone(),
+                    },
+                    false,
+                )],
+                cx,
+            )
+        })
+    });
+    queue_idle(&qa, cx).await?;
+    let list = dir_b.list().map_err(map)?;
+    ensure(
+        list.iter().any(|e| e.directory && e.location.name() == sub),
+        "peer directory missing",
+    )?;
+    let received = dir_b.child(sub).map_err(map)?;
+    cx.update(|cx| {
+        qb.update(cx, |q, cx| {
+            q.submit(
+                [(
+                    Job::Copy {
+                        source: received.clone(),
+                        directory: Location::Computer(output.clone()),
+                    },
+                    false,
+                )],
+                cx,
+            )
+        })
+    });
+    queue_idle(&qb, cx).await?;
+    ensure(
+        std::fs::read(output.join(sub).join(sample))? == bytes,
+        "relay or download changed bytes",
+    )?;
+    ensure(
+        crate::storage::copy(&received, &Location::Computer(output.clone())).is_err(),
+        "overwrote existing directory",
+    )?;
+    let mut dir = dir_b.child("temporary ' 目录").map_err(map)?;
+    dir.mkdir().map_err(map)?;
+    dir.rename("renamed").map_err(map)?;
+    dir = dir_b.child("renamed").map_err(map)?;
+    dir.remove(true).map_err(map)?;
+    manager.update(cx, |_, w, _| w.activate_window())?;
+    tick(cx).await;
+    let header_center = manager.update(cx, |_, w, _| w.viewport_size().width * 0.5)?;
+    click_at(manager, point(header_center + px(117.), px(28.)), cx)?; // Settings
+    tick(cx).await;
+    click_at(manager, point(px(174.), px(193.)), cx)?; // Light
+    tick(cx).await;
+    if cx.update(|cx| cx.global::<Desktop>().preferences.mode != Mode::Light) {
+        save_preview(manager, "settings-control-failure.png", cx)?;
+        return Err(map("light mode control did not apply".to_string()).into());
+    }
+    tools.update(cx, |v, w, cx| v.select_tab(Tab::Files, w, cx))?;
+    cx.background_executor()
+        .timer(Duration::from_millis(650))
+        .await;
+    save_preview(tools, "files-light.png", cx)?;
+    save_preview(manager, "settings-light.png", cx)?;
+    click_at(manager, point(px(85.), px(193.)), cx)?; // Follow system again
+    ensure(
+        cx.update(|cx| cx.global::<Desktop>().preferences.mode == Mode::System),
+        "system mode control did not apply",
+    )?;
+    click_at(manager, point(px(255.), px(193.)), cx)?; // Dark
+    tick(cx).await;
+    click_at(manager, point(px(122.), px(299.)), cx)?; // Indigo preset
+    ensure(
+        cx.update(|cx| cx.global::<Desktop>().preferences.accent == 0x6352b9),
+        "preset did not apply",
+    )?;
+    click_at(manager, point(px(172.), px(340.)), cx)?; // Custom hex field
+    tick(cx).await;
+    cx.update_window(manager.into(), |_, w, cx| {
+        w.dispatch_keystroke(Keystroke::parse("ctrl-a").unwrap(), cx);
+        type_text("#316ABA", w, cx);
+    })?;
+    tick(cx).await;
+    click_at(manager, point(px(260.), px(340.)), cx)?; // Apply
+    let saved = cx
+        .update(|cx| Preferences::load(&cx.global::<Desktop>().preferences_file))
+        .map_err(map)?;
+    ensure(
+        saved.mode == Mode::Dark && saved.accent == 0x316aba && saved.device(a) == dir_a,
+        &format!(
+            "saved settings did not match the controls: {:?}, #{:06X}",
+            saved.mode, saved.accent
+        ),
+    )?;
+    tick(cx).await;
+    save_preview(manager, "settings-dark.png", cx)?;
+    save_preview(tools, "files-dark.png", cx)?;
+    click_at(manager, point(header_center + px(48.), px(28.)), cx)?; // Terminal defaults to the PC
+    probe_terminal(manager, &pc.path().join("local.txt"), None, cx).await?;
+    manager.update(cx, |v, w, cx| v.open_terminal(Some(b.into()), w, cx))?;
+    probe_terminal(manager, &pc.path().join("main.txt"), Some(b), cx).await?;
+    tick(cx).await;
+    save_preview(manager, "main-terminal.png", cx)?;
+    manager.update(cx, |_, w, cx| open_tools(a, Tab::Terminal, w, cx))??;
+    probe_terminal(tools, &pc.path().join("device.txt"), Some(a), cx).await?;
+    save_preview(tools, "device-terminal.png", cx)?;
+    println!(
+        "Mixed native file drop, APK on A, folder relay A to B, byte-exact download, saved theme and both integrated ADB terminals verified."
+    );
+    Ok(())
+}

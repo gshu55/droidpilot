@@ -1,6 +1,6 @@
 import { createRouter, createWebHashHistory } from "vue-router";
 
-import MirrorPage from "../pages/MirrorPage.vue";
+import DeviceWorkspace from "../pages/DeviceWorkspace.vue";
 import SettingsPage from "../pages/SettingsPage.vue";
 
 export const router = createRouter({
@@ -21,7 +21,7 @@ export const router = createRouter({
     {
       path: "/mirror",
       name: "mirror",
-      component: MirrorPage,
+      component: DeviceWorkspace,
     },
     {
       path: "/settings",

@@ -23,22 +23,20 @@
 
 ## 发布新版
 
-1. 同步修改 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 和 `src-tauri/tauri.conf.json` 的应用版本。
+1. 同步原生桌面版、共享设备库、经典版的 Cargo 清单和锁文件，以及 `package.json` 和 `src-tauri/tauri.conf.json` 的应用版本。
 2. 添加对应的 `docs/releases/vX.Y.Z.md`。
-3. 提交、推送，并创建对应的 `vX.Y.Z` 标签。
-4. Actions 检查签名配置、测试、构建，并生成安装包签名和 `latest.json`。
+3. 提交并推送到 main，从这个分支手动运行 Release。也可推送匹配版本的 `vX.Y.Z` 标签触发发布。
+4. Actions 在四种架构上测试、构建原生版，再生成旧客户端使用的更新包、签名和 `latest.json`。从 main 发布时，工作流在这些步骤成功后为同一提交建立版本标签。
 5. 所有文件先上传到草稿 Release，再发布为 latest，避免客户端读到不完整的更新。
 
-工作流也支持手动运行，按当前 main 中的应用版本查找已存在的不可变标签构建。
-若上次上传失败遗留草稿，应检查草稿后再重试；不要覆盖已发布版本的安装包。
+重试已标记的版本时选择原标签。工作流可以继续上传已有草稿，发布前会核对资产清单和标签对应的提交。
 
 ## 平台与首次迁移
 
-当前发布工作流生成 Windows x64 和 macOS Apple 芯片（arm64）的在线更新包。两个平台都构建成功后统一发布；
-未来添加其他平台时，需要为清单加入对应目标和签名包。
+2.0 发布 Windows x64 绿色版和安装程序、Linux amd64 和 arm64 的 Debian 包，以及 Apple Silicon Mac 的应用 ZIP。经典版 Windows x64 和 macOS arm64 可以使用原有签名公钥更新到同一原生版。2.0 原生版后续升级通过 GitHub Releases 下载。
 
 Windows 使用 NSIS 安装程序更新。绿色版也可检查和安装，但会转为安装版，原独立 EXE 不会被替换。
 v1.1.2 尚无更新模块和 `latest.json`：用户需要手动安装首个带此功能的版本，之后才可在线更新。
 在首个签名 Release 发布前，“检查更新”会显示获取更新失败，并提供手动下载入口。
 
-macOS 使用 ad-hoc 签名，目前未配置 Apple Developer ID 和公证。DMG 用于首次安装，app.tar.gz 用于在线更新。
+macOS 使用 ad-hoc 签名，目前未配置 Apple Developer ID 和公证。2.0 的 app.zip 用于首次安装，app.tar.gz 用于经典版在线更新。

@@ -1,18 +1,19 @@
 <script setup lang="ts">
 import { getTauriVersion } from "@tauri-apps/api/app";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { ask } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "../i18n";
 import { useAppUpdate } from "../composables/useAppUpdate";
+import { useConfirmation } from "../composables/useConfirmation";
+import { useAdbStore } from "../stores/adb";
 
 const { t, language } = useI18n();
 const { state, busy, percent, check, install } = useAppUpdate();
 const appVersion = ref(__APP_VERSION__);
 const tauriVersion = ref("");
-const linkError = ref("");
-const confirming = ref(false);
+const confirm = useConfirmation();
+const adbStore = useAdbStore();
 const desktop = isTauri();
 const repository = "https://github.com/gshu55/droidpilot";
 const checkedTime = computed(() => state.checkedAt?.toLocaleString(language.value, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }));
@@ -25,21 +26,18 @@ const statusTitle = computed(() => state.update && ["available", "error"].includ
   ? t("about.newVersion", { version: state.update.version }) : t(`about.phase.${state.phase}`));
 
 async function visit(path = "") {
-  linkError.value = "";
   try { await openUrl(`${repository}${path}`); }
-  catch { linkError.value = t("about.linkError"); }
+  catch { adbStore.setNotice("error", t("about.linkError")); }
 }
 
 async function confirmInstall() {
-  if (busy.value || confirming.value) return;
-  confirming.value = true;
-  try {
-    if (await ask(t("about.installPrompt"), {
-      title: t("about.installTitle"), kind: "info",
-      okLabel: t("about.downloadInstall"), cancelLabel: t("about.later"),
-    })) await install();
-  } catch { linkError.value = t("about.dialogError"); }
-  finally { confirming.value = false; }
+  const update = state.update;
+  if (!update) return;
+  const valid = () => !busy.value && state.update === update;
+  if (await confirm({
+    title: t("about.installTitle"), detail: t("about.installPrompt"),
+    confirmLabel: t("about.downloadInstall"), cancelLabel: t("about.later"),
+  }, valid) && valid()) await install();
 }
 
 onMounted(async () => {
@@ -69,8 +67,8 @@ onMounted(async () => {
           <p class="update-description">{{ t('about.updateSource') }}</p>
         </div>
         <div class="update-actions">
-          <button v-if="state.update" type="button" class="primary-action" :disabled="busy || confirming" @click="confirmInstall">{{ t(state.phase === 'error' ? 'about.retryInstall' : 'about.downloadInstall') }}</button>
-          <button type="button" :class="state.update ? 'secondary-action' : 'primary-action'" :disabled="!desktop || busy || confirming" @click="check">
+          <button v-if="state.update" type="button" class="primary-action" :disabled="busy" @click="confirmInstall">{{ t(state.phase === 'error' ? 'about.retryInstall' : 'about.downloadInstall') }}</button>
+          <button type="button" :class="state.update ? 'secondary-action' : 'primary-action'" :disabled="!desktop || busy" @click="check">
             <svg v-if="state.phase === 'checking'" class="spinner" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg>
             {{ t(state.phase === 'checking' ? 'about.checking' : 'about.checkUpdate') }}
           </button>
@@ -97,7 +95,6 @@ onMounted(async () => {
       <button type="button" @click="visit()"><span>{{ t('about.sourceCode') }}</span><span aria-hidden="true">↗</span></button>
       <button type="button" @click="visit('/issues')"><span>{{ t('about.feedback') }}</span><span aria-hidden="true">↗</span></button>
     </nav>
-    <p v-if="linkError" class="link-error" role="alert">{{ linkError }}</p>
     <div class="about-details">
       <section class="info-section"><h3>{{ t('about.privacy') }}</h3><p>{{ t('about.privacySummary') }}</p></section>
       <details class="info-section"><summary>{{ t('about.statement') }}</summary><p>{{ t('about.usageSummary') }}</p></details>
@@ -153,7 +150,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 
 .info-section summary { cursor: pointer; }
 .info-section p { margin: 8px 0 0; font-size: 12px; color: var(--text-sub); line-height: 1.8; }
 .technical-footer { display: flex; flex-wrap: wrap; gap: 6px 16px; border-top: 1px solid var(--border); padding-top: 14px; margin-top: 4px; font-size: 10px; color: var(--text-muted); }
-.link-error { color: var(--danger-text); font-size: 12px; }
 .spinner { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }

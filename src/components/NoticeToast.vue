@@ -9,7 +9,7 @@ const props = withDefaults(
     duration?: number;
   }>(),
   {
-    duration: 2600,
+    duration: 4000,
   },
 );
 
@@ -51,7 +51,7 @@ onBeforeUnmount(() => {
     <Transition name="toast-fade">
       <section v-if="notice" :class="['toast', `toast-${notice.type}`]" role="status" aria-live="polite">
         <span class="toast-message">{{ notice.message }}</span>
-        <button class="toast-close" type="button" :aria-label="t('common.close')" @click="emit('close')">x</button>
+        <button class="toast-close" type="button" :aria-label="t('common.close')" @click="emit('close')">×</button>
       </section>
     </Transition>
   </Teleport>
@@ -63,11 +63,13 @@ onBeforeUnmount(() => {
   right: 14px;
   bottom: 14px;
   z-index: 999;
-  min-width: 260px;
-  max-width: min(88vw, 520px);
-  border-radius: 8px;
+  box-sizing: border-box;
+  max-width: min(calc(100vw - 28px), 360px);
+  border-radius: var(--control-radius);
   padding: 8px 10px;
-  border: 1px solid;
+  border: 1px solid var(--border);
+  background: var(--surface-solid);
+  color: var(--text-main);
   box-shadow: var(--shadow);
   display: flex;
   align-items: center;
@@ -80,30 +82,20 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 
-.toast-info {
-  background: var(--primary-soft);
-  border-color: var(--primary-border);
-  color: var(--primary);
-}
-
-.toast-success {
-  background: rgba(236, 253, 245, 0.96);
-  border-color: #bbf7d0;
-  color: #047857;
-}
-
 .toast-error {
-  background: var(--danger-soft);
   border-color: var(--danger-border);
-  color: var(--danger-text);
 }
 
 .toast-close {
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   background: color-mix(in srgb, currentColor 12%, transparent);
   color: inherit;
-  padding: 5px 8px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   cursor: pointer;
   flex-shrink: 0;
 }

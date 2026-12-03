@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.droidpilot.gestureprobe">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="30"/>
+    <application android:label="Gesture Probe" android:debuggable="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".Probe" android:exported="true"/>
+    </application>
+</manifest>

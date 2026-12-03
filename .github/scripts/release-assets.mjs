@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, unlinkSync } from 'node:fs';
-import { join, basename } from 'node:path';
+import { join, basename, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
 const [mode, tag, platform, root] = process.argv.slice(2);
@@ -13,20 +13,25 @@ const one = (dir, suffix) => {
   if (files.length !== 1) throw new Error(`Expected one ${suffix} in ${dir}`);
   return join(dir, files[0]);
 };
-const copy = (path, name = basename(path)) => copyFileSync(path, join(output, name));
+const copy = (path, name = basename(path)) => {
+  const destination = join(output, name);
+  if (resolve(path) !== resolve(destination)) copyFileSync(path, destination);
+};
 if (mode === 'verify') {
-  const cargo = readFileSync('src-tauri/Cargo.toml', 'utf8').match(/^version = "([^"]+)"/m)?.[1];
-  if ([readJson('package.json').version, readJson('src-tauri/tauri.conf.json').version, cargo].some(v => v !== version)) throw new Error('Version mismatch');
+  const manifests = ['desktop/Cargo.toml', 'crates/device/Cargo.toml', 'src-tauri/Cargo.toml'];
+  const versions = manifests.map(file => readFileSync(file, 'utf8').match(/^version = "([^"]+)"/m)?.[1]);
+  versions.push(readJson('package.json').version, readJson('src-tauri/tauri.conf.json').version);
+  if (versions.some(v => v !== version)) throw new Error('Version mismatch');
+  if (!readFileSync(`docs/releases/${tag}.md`, 'utf8').trim()) throw new Error('Missing release notes');
 } else if (mode === 'stage') {
   if (!targets.includes(platform)) throw new Error('Unsupported platform');
-  mkdirSync(output);
+  mkdirSync(output, { recursive: true });
   let updater;
   if (platform === 'windows-x86_64') {
     updater = one(join(root, 'bundle/nsis'), '-setup.exe');
     copy(join(root, 'droidpilot.exe'), `DroidPilot_${tag}_windows_x64_portable.exe`);
   } else {
-    updater = one(join(root, 'bundle/macos'), '.app.tar.gz');
-    copy(one(join(root, 'bundle/dmg'), '.dmg'));
+    updater = root;
   }
   const signature = readFileSync(`${updater}.sig`, 'utf8').trim();
   if (!signature) throw new Error('Missing signature');
@@ -38,6 +43,15 @@ if (mode === 'verify') {
   copy(`${updater}.sig`);
   writeFileSync(join(output, `${platform}.json`), JSON.stringify({ version, signature, url: `https://github.com/gshu55/droidpilot/releases/download/${tag}/${encodeURIComponent(basename(updater))}` }));
 } else if (mode === 'merge') {
+  const downloads = [
+    `DroidPilot_${tag}_windows_x64_portable.exe`,
+    `droidpilot_${version}_amd64.deb`,
+    `droidpilot_${version}_arm64.deb`,
+    `DroidPilot-${version}-arm64.app.zip`,
+  ];
+  for (const file of downloads) {
+    if (!readdirSync(output).includes(file)) throw new Error(`Missing platform download: ${file}`);
+  }
   const platforms = {};
   for (const target of targets) {
     const fragment = readJson(join(output, `${target}.json`));
