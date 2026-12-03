@@ -243,7 +243,7 @@ async function exercise(entry, host) {
   check(!element('.toast'), 'Toast did not dismiss automatically');
   await click('.root-settings-action-btn'); await click('.settings-tab:last-child');
   check(document.querySelectorAll('.update-panel button').length === 1, 'Expected exactly one update button');
-  await click('.update-actions .primary-action');
+  await click('.update-panel button');
   await wait(() => last('app_update_install'), 'One click did not automatically start the installer');
   check(!dialog() && calls.filter(c => c.command === 'app_update_install').length === 1, 'Update flow repeated the installation');
 }
