@@ -282,15 +282,27 @@ fn open_device(device: AdbDevice, parent: &Window, cx: &mut App) -> gpui::Result
         serial
     );
     let display = parent.display(cx);
+    let viewport = parent.viewport_size();
+    let available = display
+        .as_ref()
+        .map_or(viewport, |d| d.visible_bounds().size);
+    let min = size(
+        px(245.).min(available.width),
+        px(225.).min(available.height),
+    );
+    // Only the loading window uses the host viewport. Its first frame sets the device aspect.
+    let edge = viewport.width.min(viewport.height) * 0.75;
     let mut bounds = Bounds::centered(
         display.as_ref().map(|d| d.id()),
-        size(px(430.), px(600.)),
+        size(
+            (edge + px(style::RAIL_WIDTH)).clamp(min.width, available.width),
+            edge.clamp(min.height, available.height),
+        ),
         cx,
     );
     let offset = px((cx.global::<Desktop>().devices.len() % 5) as f32 * 28.);
     if let Some(display) = &display {
         let area = display.visible_bounds();
-        bounds.size.height = bounds.size.height.min(area.size.height * 0.85);
         bounds.origin.x = (bounds.origin.x + offset)
             .min(area.right() - bounds.size.width)
             .max(area.left());
@@ -298,7 +310,7 @@ fn open_device(device: AdbDevice, parent: &Window, cx: &mut App) -> gpui::Result
             .min(area.bottom() - bounds.size.height)
             .max(area.top());
     }
-    let mut options = window_options(title, bounds, size(px(245.), px(225.)));
+    let mut options = window_options(title, bounds, min);
     options.display_id = display.map(|d| d.id());
     let handle = cx.open_window(options, |window, cx| {
         style::watch_appearance(window, cx);

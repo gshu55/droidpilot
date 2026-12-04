@@ -26,7 +26,7 @@ DroidPilot 的原生桌面版使用 Rust 和 GPUI。启动后进入设备管理�
 
 项目根目录使用 `cargo run --locked` 启动，使用 `cargo build --release --locked` 构建。Windows 可直接打开 `target/release/droidpilot-desktop.exe`。也可以用 `npm run dev` 和 `npm run build` 执行相同操作。原生版不需要安装前端依赖。
 
-首次编译需要按 `rust-toolchain.toml` 安装 Rust，以及本机 C/C++ 构建工具。投屏使用内置 scrcpy 服务端和进程内的 OpenH264 解码，默认上限为长边 1280 像素、30 帧/秒。
+首次编译需要按 `rust-toolchain.toml` 安装 Rust，以及本机 C/C++ 构建工具。投屏使用内置 scrcpy 服务端和进程内的 OpenH264 解码，按各设备的屏幕分辨率采集，默认上限为 30 帧/秒。设备窗口随画面方向调整，缩放窗口时等比显示完整画面。
 
 | 系统 | 图形启动方式 | 构建环境 |
 | --- | --- | --- |
@@ -47,6 +47,8 @@ USB 设备需要开启并授权 USB 调试。无线设备请先按 Android 的�
 Windows 测试可以在 Windows 本机或 GitHub Actions 的 Windows 运行器上执行。Linux 和 macOS 测试统一使用 GitHub Actions 上对应系统的原生运行器。所有平台的测试均不使用 WSL。
 
 `cargo test --workspace --locked` 覆盖设备列表、投屏协议、画面坐标映射与 PNG 颜色。已授权的设备可以额外运行 `live_device_streams` 测试。将 `DROIDPILOT_TEST_SERIALS` 设置为逗号分隔的设备序列号后执行 `cargo test -p droidpilot-desktop live_device_streams -- --ignored --nocapture`。
+
+Windows 上可用同一组序列号执行 `cargo test -p droidpilot-desktop --features window-tests --bin droidpilot-desktop live_device_display_fit -- --ignored --test-threads=1 --nocapture`，通过设备原始截图核对采集尺寸，并验证首次开窗、宽窄窗口、触控边缘与多设备窗口隔离。
 
 在至少两台专用模拟器上设置 `DROIDPILOT_TEST_CLIPBOARD=1` 后，同一测试也会验证每台设备的多行 Unicode 文本往返。原生版的三系统构建和打包检查在 `.github/workflows/native-desktop.yml` 中。
 

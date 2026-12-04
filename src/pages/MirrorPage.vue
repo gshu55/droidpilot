@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import icons from "../assets/action-icons.json";
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from "vue";
 import { storeToRefs } from "pinia";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
@@ -688,22 +689,22 @@ const imageEditorToolIconPaths: Record<ImageEditorTool, string[]> = {
   picker: ["M19 3l2 2-9 9-4 1 1-4 10-8z", "M4 20h7"],
 };
 const imageEditorActionIconPaths = {
-  undo: ["M995.648 459.296C684.448 281.568 406.08 318.656 171.232 567.904L32 416v384h352L223.264 624.672c211.168-227.072 452.192-259.776 734.304-98.688a38.4 38.4 0 0 0 38.08-66.688z"],
+  undo: ["M3 10h10a7 7 0 0 1 7 7v2 M8 5l-5 5 5 5"],
   applyCrop: ["M6 2v14a2 2 0 0 0 2 2h14", "M18 22V8a2 2 0 0 0-2-2H2", "M9 12l2 2 4-5"],
   clear: ["M4 16l8-8 6 6-5 5H7l-3-3z", "M14 20h6", "M18 6l3-3", "M21 6l-3-3"],
   save: ["M5 3h12l2 2v16H5z", "M8 3v6h8V3", "M8 21v-7h8v7"],
 };
 const transferToolIconPaths = {
-  chooseFolder: ["M3 7h6l2 2h10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z", "M3 7V5a2 2 0 0 1 2-2h4l2 2h5"],
+  chooseFolder: [icons.Folder],
   copyToDevice: ["M4 12h14", "M12 6l6 6-6 6", "M5 5h3", "M5 19h3"],
   copyToComputer: ["M20 12H6", "M12 6l-6 6 6 6", "M16 5h3", "M16 19h3"],
   apk: ["M7 4h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z", "M9 9h6", "M9 13h6", "M10 4V2", "M14 4V2"],
   preview: ["M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z", "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"],
-  refresh: ["M20 12a8 8 0 1 1-2.3-5.7", "M20 4v6h-6"],
-  delete: ["M4 7h16", "M10 11v6", "M14 11v6", "M6 7l1 13h10l1-13", "M9 7V4h6v3"],
+  refresh: [icons.Refresh],
+  delete: [icons.Trash],
 };
 const fileEntryIconPaths: Record<FileEntryIconName, string[]> = {
-  folder: ["M3 7h6l2 2h10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z", "M3 7V5a2 2 0 0 1 2-2h4l2 2h5"],
+  folder: [icons.Folder],
   apk: ["M7 4h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z", "M9 9h6", "M9 13h6", "M10 4V2", "M14 4V2"],
   image: ["M4 5h16v14H4z", "M8 13l2.5-3 3.5 4 2-2.5 4 5.5", "M8.5 8.5h.01"],
   video: ["M4 6h12v12H4z", "M16 10l5-3v10l-5-3z", "M8 6v12"],
@@ -712,10 +713,10 @@ const fileEntryIconPaths: Record<FileEntryIconName, string[]> = {
   text: ["M6 3h9l4 4v14H6z", "M15 3v5h5", "M8 12h8", "M8 16h6"],
   archive: ["M6 3h12v18H6z", "M10 3v18", "M10 7h4", "M10 11h4", "M10 15h4"],
   audio: ["M9 18V6l8-2v12", "M9 18a3 3 0 1 1-2-2.83", "M17 16a3 3 0 1 1-2-2.83"],
-  file: ["M6 3h9l4 4v14H6z", "M15 3v5h5"],
+  file: [icons.File],
 };
 const fileEntrySortIconPaths: Record<FileEntrySortDirection, string[]> = {
-  asc: ["M12 19V5", "M6 11l6-6 6 6"],
+  asc: [icons.Up],
   desc: ["M12 5v14", "M6 13l6 6 6-6"],
 };
 const quickCommands = computed<QuickCommandItem[]>(() => {
@@ -3959,8 +3960,8 @@ function canvasPointFromClient(tab: MirrorTab, clientX: number, clientY: number)
   }
 
   return {
-    x: Math.round(((clientX - rect.left) / rect.width) * tab.session.width),
-    y: Math.round(((clientY - rect.top) / rect.height) * tab.session.height),
+    x: Math.floor(((clientX - rect.left) / rect.width) * tab.session.width),
+    y: Math.floor(((clientY - rect.top) / rect.height) * tab.session.height),
   };
 }
 
@@ -3972,8 +3973,8 @@ function clampTouchPoint(tab: MirrorTab, point: TouchPoint): TouchPoint {
   const width = tab.session?.width || 0;
   const height = tab.session?.height || 0;
   return {
-    x: Math.max(0, Math.min(width, Math.round(point.x))),
-    y: Math.max(0, Math.min(height, Math.round(point.y))),
+    x: Math.max(0, Math.min(width - 1, Math.round(point.x))),
+    y: Math.max(0, Math.min(height - 1, Math.round(point.y))),
   };
 }
 
@@ -6515,7 +6516,7 @@ onBeforeUnmount(() => {
               @mousedown.prevent
               @click="undoImageEditor(editor)"
             >
-              <svg viewBox="0 0 1024 1024" aria-hidden="true">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path v-for="path in imageEditorActionIconPaths.undo" :key="path" :d="path" />
               </svg>
             </button>
@@ -6528,8 +6529,8 @@ onBeforeUnmount(() => {
               @mousedown.prevent
               @click="redoImageEditor(editor)"
             >
-              <svg viewBox="0 0 1024 1024" aria-hidden="true">
-                <path v-for="path in imageEditorActionIconPaths.undo" :key="path" :d="path" transform="translate(1024 0) scale(-1 1)" />
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path v-for="path in imageEditorActionIconPaths.undo" :key="path" :d="path" transform="translate(24 0) scale(-1 1)" />
               </svg>
             </button>
             <label class="screenshot-color-control" title="颜色">
@@ -7272,17 +7273,11 @@ onBeforeUnmount(() => {
   height: 17px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: var(--icon-stroke);
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 
-.screenshot-tool-btn.undo-redo svg {
-  width: 18px;
-  height: 18px;
-  fill: currentColor;
-  stroke: none;
-}
 
 .screenshot-tool-btn.active,
 .screenshot-tool-btn:hover {
@@ -7824,7 +7819,7 @@ onBeforeUnmount(() => {
   height: 15px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8;
+  stroke-width: var(--icon-stroke);
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -7968,7 +7963,7 @@ onBeforeUnmount(() => {
   fill: none;
   opacity: 0;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: var(--icon-stroke);
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -8019,7 +8014,7 @@ onBeforeUnmount(() => {
   color: var(--text-sub);
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8;
+  stroke-width: var(--icon-stroke);
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -8125,7 +8120,7 @@ onBeforeUnmount(() => {
   flex: 0 0 15px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8;
+  stroke-width: var(--icon-stroke);
   stroke-linecap: round;
   stroke-linejoin: round;
 }

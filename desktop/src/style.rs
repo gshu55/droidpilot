@@ -265,93 +265,25 @@ pub enum Icon {
     Info,
 }
 
-macro_rules! glyph {
-    ($drawing:literal) => { concat!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">"#, $drawing, "</svg>") };
-}
+include!(concat!(env!("OUT_DIR"), "/action_icons.rs"));
 
 pub fn icon(kind: Icon, size: f32, color: u32) -> Svg {
-    let data = match kind {
-        Icon::Phone => glyph!(
-            r#"<rect x="6.5" y="2" width="11" height="20" rx="2.5"/><path d="M10 5h4m-3 14h2"/>"#
-        ),
-        Icon::Devices => glyph!(
-            r#"<rect x="2" y="4" width="14" height="12" rx="2"/><path d="M6 20h6m-3-4v4"/><rect x="15" y="9" width="7" height="12" rx="1.5"/>"#
-        ),
-        Icon::Refresh => glyph!(
-            r#"<path d="M20 10a8 8 0 0 0-13-5L3 9m0-5v5h5m-4 5a8 8 0 0 0 13 5l4-4m0 5v-5h-5"/>"#
-        ),
-        Icon::Open => glyph!(
-            r#"<path d="M14 4h6v6m0-6-9 9m-1-8H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5"/>"#
-        ),
-        Icon::Back => glyph!(r#"<path d="m10 5-7 7 7 7M3 12h17"/>"#),
-        Icon::Home => glyph!(r#"<path d="m3 10 9-7 9 7M5 9v11h14V9"/>"#),
-        Icon::Recent => glyph!(
-            r#"<rect x="8" y="4" width="12" height="14" rx="2"/><path d="M4 8v12a1 1 0 0 0 1 1h10"/>"#
-        ),
-        Icon::Camera => {
-            glyph!(r#"<path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="3.5"/>"#)
-        }
-        Icon::Copy => glyph!(
-            r#"<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/>"#
-        ),
-        Icon::Paste => glyph!(
-            r#"<rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="2.5" width="6" height="5" rx="1" fill="white"/><path d="M9 12h6m-6 4h4"/>"#
-        ),
-        Icon::Expand => glyph!(r#"<path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/>"#),
-        Icon::Pin => glyph!(r#"<path d="m15 3 6 6-3 1-4 5-1 3-7-7 3-1 5-4zM9.5 14.5 3 21"/>"#),
-        Icon::Info => glyph!(r#"<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.2"/>"#),
-        Icon::Trash => glyph!(r#"<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>"#),
-        Icon::VolumeUp => glyph!(r#"<path d="M3 9h4l5-4v14l-5-4H3zM19 9v6m-3-3h6"/>"#),
-        Icon::VolumeDown => glyph!(r#"<path d="M3 9h4l5-4v14l-5-4H3zM16 12h6"/>"#),
-        Icon::Mute => glyph!(r#"<path d="M3 9h4l5-4v14l-5-4H3zM16 9l6 6m0-6l-6 6"/>"#),
-        Icon::Rotate => glyph!(
-            r#"<rect x="6" y="8" width="9" height="13" rx="2" transform="rotate(-38 10.5 14.5)"/><path d="M8 4a9 9 0 0 1 13 8m0-5v5h-5"/>"#
-        ),
-        Icon::Shake => glyph!(
-            r#"<rect x="8" y="4" width="8" height="16" rx="2"/><path d="M4 6C1.5 9 1.5 15 4 18m16-12c2.5 3 2.5 9 0 12M6 9c-1 2-1 4 0 6m12-6c1 2 1 4 0 6"/>"#
-        ),
-        Icon::Record => glyph!(
-            r#"<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" fill="black" stroke="none"/>"#
-        ),
-        Icon::Automation => glyph!(
-            r#"<circle cx="10" cy="9" r="6"/><circle cx="10" cy="9" r="2"/><path d="m12 11 8 4-4 1-1 4z" fill="black"/>"#
-        ),
-        Icon::Play => glyph!(r#"<path d="m7 4 13 8-13 8z"/>"#),
-        Icon::Pause => glyph!(r#"<path d="M8 5v14m8-14v14" stroke-width="3"/>"#),
-        Icon::Stop => glyph!(
-            r#"<rect x="5" y="5" width="14" height="14" rx="2" fill="black" stroke="none"/>"#
-        ),
-        Icon::Folder => glyph!(
-            r#"<path d="M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>"#
-        ),
-        Icon::Drive => glyph!(
-            r#"<path d="M5 5h14l3 10v4a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-4zM2 15h20m-5 2.5h2"/>"#
-        ),
-        Icon::File => glyph!(r#"<path d="M6 3h8l4 4v14H6zM14 3v5h4"/>"#),
-        Icon::Terminal => glyph!(
-            r#"<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m5 9 3 3-3 3m6 0h5"/>"#
-        ),
-        Icon::Upload => glyph!(r#"<path d="M12 16V3m-5 5 5-5 5 5M4 16v4h16v-4"/>"#),
-        Icon::Transfer => glyph!(r#"<path d="M3 8h17l-4-4m5 12H4l4 4"/>"#),
-        Icon::Settings => glyph!(
-            r#"<path d="M3 7h8m4 0h6M3 17h3m4 0h11"/><circle cx="13" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>"#
-        ),
-        Icon::Up => glyph!(r#"<path d="M12 20V4m-7 7 7-7 7 7"/>"#),
-        Icon::Sun => glyph!(
-            r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/>"#
-        ),
-        Icon::Moon => glyph!(r#"<path d="M20 14A8.5 8.5 0 0 1 10 3 8.8 8.8 0 1 0 20 14z"/>"#),
-        Icon::Check => glyph!(r#"<path d="m4 12 5 5L20 6"/>"#),
-        Icon::Close => glyph!(r#"<path d="m6 6 12 12M18 6 6 18"/>"#),
-        Icon::Computer => glyph!(
-            r#"<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M7 21h10m-5-4v4"/>"#
-        ),
-    };
     svg()
-        .data(data.as_bytes())
+        .data(icon_data(kind))
         .size(px(size))
         .flex_none()
         .text_color(rgb(color))
+}
+
+pub fn app_icon(size: f32) -> gpui::Img {
+    use std::sync::{Arc, LazyLock};
+    static LOGO: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
+        Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            include_bytes!("../../src-tauri/icons/128x128.png").to_vec(),
+        ))
+    });
+    gpui::img(LOGO.clone()).size(px(size)).flex_none()
 }
 
 pub fn dot(color: u32) -> Div {

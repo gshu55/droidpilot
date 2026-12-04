@@ -599,9 +599,10 @@ impl Mirror {
                 w,
                 cx,
             );
-            cx.spawn_in(w, async move |view, cx| {
+            let target = self.window;
+            cx.spawn(async move |_, cx| {
                 let discard = answer.await;
-                let _ = view.update_in(cx, |v, w, cx| {
+                let _ = target.update(cx, |v, w, cx| {
                     if discard {
                         v.switch_script(choice, w, cx);
                     } else {
@@ -630,10 +631,11 @@ impl Mirror {
                     .spawn(async move { Script::load(&from) });
                 self.automation.busy = true;
                 cx.notify();
-                cx.spawn_in(w, async move |view, cx| {
+                let target = self.window;
+                cx.spawn(async move |_, cx| {
                     let result = loaded.await;
                     library.update(cx, |l, cx| l.finish(&path, None, cx));
-                    let _ = view.update_in(cx, |v, w, cx| {
+                    let _ = target.update(cx, |v, w, cx| {
                         v.automation.busy = false;
                         match result {
                             Ok(script) => v.install_script(script, Some(path), w, cx),

@@ -180,7 +180,9 @@ fn stream_device(
     let registry = ScrcpyRegistry::default();
     let request = ScrcpyStartRequest {
         serial,
-        max_size: Some(1280),
+        // Let the device capture its whole display. Some vendor compositors crop
+        // the top-left of the display when asked to encode a smaller surface.
+        max_size: None,
         video_bit_rate: Some(4_000_000),
         max_fps: Some(30),
     };

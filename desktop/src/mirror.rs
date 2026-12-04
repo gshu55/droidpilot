@@ -36,6 +36,7 @@ struct ActiveRecording {
 }
 
 pub struct Mirror {
+    window: WindowHandle<Mirror>,
     serial: String,
     focus: FocusHandle,
     rail_scroll: ScrollHandle,
@@ -123,6 +124,10 @@ impl Mirror {
         })
         .detach();
         let mut view = Self {
+            window: window
+                .window_handle()
+                .downcast::<Mirror>()
+                .expect("device window root"),
             serial: device.serial,
             focus,
             rail_scroll: ScrollHandle::new(),
@@ -165,7 +170,9 @@ impl Mirror {
         let preview = session.preview.clone();
         preview.set_visible(window.is_visible());
         self.session = Some(session);
-        self.reader = Some(cx.spawn_in(window, async move |view, cx| {
+        // The manager also reads this entity. Window-specific work must use the device window.
+        let target = self.window;
+        self.reader = Some(cx.spawn(async move |_, cx| {
             while let Ok(event) = frames.recv().await {
                 let result = match event {
                     StreamEvent::FrameReady => {
@@ -176,8 +183,8 @@ impl Mirror {
                     }
                     StreamEvent::Stopped(err) => Err(err),
                 };
-                if view
-                    .update_in(cx, |view, window, cx| {
+                if target
+                    .update(cx, |view, window, cx| {
                         match result {
                             Ok(Some(frame)) => {
                                 let dims = frame.size;
@@ -213,7 +220,7 @@ impl Mirror {
                     return;
                 }
             }
-            let _ = view.update_in(cx, |view, window, cx| {
+            let _ = target.update(cx, |view, window, cx| {
                 if view.session.is_some() {
                     view.disconnect_automation(cx);
                     view.session.take();
@@ -381,9 +388,10 @@ impl Mirror {
             Tool::Copy => self.copy_selection(cx),
             Tool::Paste => {
                 let paste = transfers::read_paste(cx);
-                cx.spawn_in(window, async move |view, cx| {
+                let target = self.window;
+                cx.spawn(async move |_, cx| {
                     let content = paste.await;
-                    let _ = view.update_in(cx, |view, window, cx| match content {
+                    let _ = target.update(cx, |view, window, cx| match content {
                         transfers::Paste::Files(files) => view.receive_files(files, window, cx),
                         transfers::Paste::Text(text) if text.is_empty() => {
                             view.notice("剪贴板里没有文本或文件".into(), cx)
@@ -1067,17 +1075,21 @@ fn video_point(
 }
 
 fn fit_window((w, h): (u16, u16), window: &mut Window, cx: &App) {
-    let Some(display) = window.display(cx) else {
-        return;
+    let available = if let Some(display) = window.display(cx).or_else(|| cx.primary_display()) {
+        let area = display.visible_bounds();
+        let origin = window.bounds().origin;
+        size(
+            (area.right() - origin.x - px(12.)).min(area.size.width * 0.80),
+            (area.bottom() - origin.y - px(40.)).min(area.size.height * 0.80),
+        )
+    } else {
+        // A display can be unavailable while a native window is first appearing.
+        let viewport = window.viewport_size();
+        let extent = viewport.width.max(viewport.height);
+        size(extent, extent)
     };
-    let area = display.visible_bounds();
-    let origin = window.bounds().origin;
-    let width = f32::from(area.right() - origin.x - px(12.)).min(f32::from(area.size.width) * 0.80)
-        - RAIL_WIDTH;
-    let height =
-        f32::from(area.bottom() - origin.y - px(40.)).min(f32::from(area.size.height) * 0.79);
-    let width = width.clamp(1., 900.);
-    let height = height.clamp(1., 770.);
+    let width = (f32::from(available.width) - RAIL_WIDTH).max(1.);
+    let height = f32::from(available.height).max(1.);
     let scale = (width / f32::from(w)).min(height / f32::from(h)).min(1.);
     window.resize(size(
         px((f32::from(w) * scale).round() + RAIL_WIDTH),

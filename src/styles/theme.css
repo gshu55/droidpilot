@@ -1,4 +1,5 @@
 :root {
+  --icon-stroke: 1.75;
   --control-radius: 6px;
   --font-main: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-code: "Cascadia Code", "Consolas", monospace;
@@ -453,7 +454,7 @@ html.mirror-window-bg #app {
   height: 17px;
   flex: 0 0 auto;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: var(--icon-stroke);
   stroke-linecap: round;
   stroke-linejoin: round;
   fill: none;
@@ -804,7 +805,7 @@ html.mirror-window-bg #app {
   width: 15px;
   height: 15px;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: var(--icon-stroke);
   stroke-linecap: round;
   stroke-linejoin: round;
   fill: none;
@@ -817,10 +818,14 @@ html.mirror-window-bg #app {
 }
 
 .caret {
-  width: 9px;
-  height: 9px;
+  width: 13px;
+  height: 13px;
   flex: 0 0 auto;
-  fill: currentColor;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--icon-stroke);
+  stroke-linecap: round;
+  stroke-linejoin: round;
   color: #64748b;
   transition: transform 0.2s ease;
 }
@@ -901,7 +906,7 @@ html.mirror-window-bg #app {
   height: 15px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: var(--icon-stroke);
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -980,7 +985,7 @@ html.mirror-window-bg #app {
   height: 14px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: var(--icon-stroke);
   stroke-linecap: round;
   stroke-linejoin: round;
 }

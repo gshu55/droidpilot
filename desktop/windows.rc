@@ -2,7 +2,7 @@
 #define AS_TEXT_INNER(x) #x
 #define AS_TEXT(x) AS_TEXT_INNER(x)
 
-1 ICON "droidpilot.ico"
+1 ICON "../src-tauri/icons/icon.ico"
 
 1 VERSIONINFO
 FILEVERSION APP_VERSION_TUPLE

@@ -6,6 +6,8 @@ import { computed, onMounted, ref } from "vue";
 import { useI18n } from "../i18n";
 import { useAppUpdate } from "../composables/useAppUpdate";
 import { useAdbStore } from "../stores/adb";
+import appIcon from "../../src-tauri/icons/icon-source.svg";
+import icons from "../assets/action-icons.json";
 
 const { t } = useI18n();
 const { state, busy, percent, checkAndInstall } = useAppUpdate();
@@ -45,9 +47,7 @@ onMounted(async () => {
 <template>
   <section class="card panel about-page" :aria-label="t('common.about')">
     <header class="product-header">
-      <div class="product-mark" aria-hidden="true">
-        <svg viewBox="0 0 40 40" fill="none"><rect x="11" y="5" width="18" height="30" rx="5"/><path d="M17 10h6M18 30h4M6 16l-4 4 4 4m28-8 4 4-4 4"/></svg>
-      </div>
+      <img class="product-mark" :src="appIcon" alt="" />
       <div class="product-heading">
         <div class="product-title"><h1>DroidPilot</h1><span class="version-tag">v{{ appVersion }}</span></div>
         <p>{{ t("about.subtitle") }}</p>
@@ -58,7 +58,7 @@ onMounted(async () => {
       <div class="update-top">
         <h2>{{ t("about.softwareUpdate") }}</h2>
         <button type="button" class="primary-action" :disabled="!desktop || busy" aria-live="polite" @click="updateApp">
-          <svg v-if="state.phase === 'checking'" class="spinner" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg>
+          <svg v-if="state.phase === 'checking'" class="spinner" viewBox="0 0 24 24" aria-hidden="true"><path :d="icons.Refresh" /></svg>
           {{ buttonLabel }}
         </button>
       </div>
@@ -81,8 +81,7 @@ onMounted(async () => {
 <style scoped>
 .about-page { box-sizing: border-box; width: 100%; min-width: 0; color: var(--text-main); }
 .product-header { display: flex; align-items: center; gap: 16px; padding: 12px 0 24px; }
-.product-mark { display: grid; place-items: center; width: 60px; height: 60px; flex: 0 0 auto; border-radius: 16px; background: var(--primary-soft); color: var(--primary); border: 1px solid var(--primary-border); }
-.product-mark svg { width: 38px; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.product-mark { width: 60px; height: 60px; flex: none; }
 .product-heading { min-width: 0; }
 .product-title { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .product-title h1 { margin: 0; font-size: 25px; font-weight: 650; letter-spacing: -.8px; line-height: 1.3; }
@@ -109,7 +108,7 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--primary);
 .info-section summary { cursor: pointer; }
 .info-section p { margin: 8px 0 0; font-size: 12px; color: var(--text-sub); line-height: 1.8; }
 .technical-footer { display: flex; flex-wrap: wrap; gap: 6px 16px; border-top: 1px solid var(--border); padding-top: 14px; margin-top: 4px; font-size: 10px; color: var(--text-muted); }
-.spinner { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; animation: spin 1s linear infinite; }
+.spinner { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 @media (max-width: 650px) { .product-title h1 { font-size: 22px; } }

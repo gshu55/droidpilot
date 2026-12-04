@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import icons from "./assets/action-icons.json";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { RouterView, useRoute, useRouter } from "vue-router";
 import { storeToRefs } from "pinia";
@@ -102,26 +103,20 @@ type MirrorToolbarAction =
 type WindowControlKey = "minimize" | "maximize" | "close";
 
 const appIconPaths: Record<AppIconName, string[]> = {
-  arrowLeft: ["M19 12H5", "M12 19l-7-7 7-7"],
-  camera: [
-    "M14.5 4l1.5 2H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l1.5-2h5z",
-    "M12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
-  ],
-  fileUp: ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6", "M12 12v6", "M9 15l3-3 3 3"],
-  home: ["M3 11l9-8 9 8", "M5 10v10h14V10", "M9 20v-6h6v6"],
-  layers: ["M12 2l10 5-10 5L2 7l10-5z", "M2 12l10 5 10-5", "M2 17l10 5 10-5"],
+  arrowLeft: [icons.Back],
+  camera: [icons.Camera],
+  fileUp: [icons.Transfer],
+  home: [icons.Home],
+  layers: [icons.Recent],
   link: ["M10 13a5 5 0 0 0 7.1 0l2-2a5 5 0 0 0-7.1-7.1l-1.2 1.2", "M14 11a5 5 0 0 0-7.1 0l-2 2A5 5 0 0 0 12 20.1l1.2-1.2"],
   unlink: ["M18.5 5.5a5 5 0 0 1 .6 7l-1.6 1.6", "M5.5 18.5a5 5 0 0 1-.6-7l1.6-1.6", "M8 16a5 5 0 0 0 5.1-.9", "M16 8a5 5 0 0 0-5.1.9", "M4 4l16 16"],
-  play: ["M8 5v14l11-7-11-7z"],
+  play: [icons.Play],
   power: ["M12 2v10", "M18.4 6.6a9 9 0 1 1-12.8 0"],
-  refresh: ["M19 15a7.5 7.5 0 1 1-1.8-7.8", "M21 4v6h-6"],
-  settings: [
-    "M12.2 2h-.4a2 2 0 0 0-2 2v.2a2 2 0 0 1-1 1.7l-.4.2a2 2 0 0 1-2 0l-.2-.1a2 2 0 0 0-2.7.7l-.2.4A2 2 0 0 0 4 9.8l.2.1a2 2 0 0 1 1 1.7v.6a2 2 0 0 1-1 1.7l-.2.1a2 2 0 0 0-.7 2.7l.2.4a2 2 0 0 0 2.7.7l.2-.1a2 2 0 0 1 2 0l.4.2a2 2 0 0 1 1 1.7v.2a2 2 0 0 0 2 2h.4a2 2 0 0 0 2-2v-.2a2 2 0 0 1 1-1.7l.4-.2a2 2 0 0 1 2 0l.2.1a2 2 0 0 0 2.7-.7l.2-.4a2 2 0 0 0-.7-2.7l-.2-.1a2 2 0 0 1-1-1.7v-.6a2 2 0 0 1 1-1.7l.2-.1a2 2 0 0 0 .7-2.7l-.2-.4a2 2 0 0 0-2.7-.7l-.2.1a2 2 0 0 1-2 0l-.4-.2a2 2 0 0 1-1-1.7V4a2 2 0 0 0-2-2z",
-    "M9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0z",
-  ],
-  square: ["M6 6h12v12H6z"],
-  terminal: ["M4 5h16v14H4z", "M7 9l3 3-3 3", "M12 15h5"],
-  video: ["M4 6h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z", "M17 10l5-3v10l-5-3"],
+  refresh: [icons.Refresh],
+  settings: [icons.Settings],
+  square: [icons.Stop],
+  terminal: [icons.Terminal],
+  video: [icons.Record],
 };
 
 const windowIconPaths = {
@@ -578,8 +573,8 @@ watch(theme, syncTheme, { immediate: true });
             @click.stop="toggleDropdown"
           >
             <span>{{ selectedDeviceLabel }}</span>
-            <svg class="caret" :class="{ open: dropdownOpen }" viewBox="0 0 1024 1024" aria-hidden="true">
-              <path d="M150.3 305.16c14.72-14.72 38.3-15.61 54.08-2.03l2.19 2.03L544.11 642.7l337.54-337.54c14.72-14.74 38.32-15.62 54.1-2.03l2.17 2.03c14.72 14.72 15.61 38.3 2.03 54.08l-2.03 2.19L586.3 713.04c-22.34 22.33-58.22 23.38-81.83 2.39l-2.55-2.39-351.64-351.63c-15.53-15.53-15.53-40.72 0-56.25h0.02z" />
+            <svg class="caret" :class="{ open: dropdownOpen }" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m5 9 7 7 7-7" />
             </svg>
           </button>
 

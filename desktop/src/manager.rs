@@ -447,16 +447,7 @@ impl Manager {
                             .flex()
                             .items_center()
                             .gap(px(10.))
-                            .child(
-                                div()
-                                    .size(px(30.))
-                                    .rounded(px(CONTROL_RADIUS))
-                                    .bg(rgb(theme.primary))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icon(Icon::Phone, 21., theme.on_primary)),
-                            )
+                            .child(app_icon(30.))
                             .when(!compact, |brand| {
                                 brand.child(
                                     div()

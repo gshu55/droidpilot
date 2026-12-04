@@ -391,6 +391,149 @@ async fn tick(cx: &AsyncApp) {
         .await;
 }
 
+#[test]
+#[ignore = "requires a Windows desktop and authorized devices with native-resolution H.264 encoders"]
+fn live_device_display_fit() {
+    let roster = list_devices().unwrap();
+    let serials = std::env::var("DROIDPILOT_TEST_SERIALS").unwrap();
+    let devices: Vec<_> = serials
+        .split(',')
+        .map(|serial| {
+            let device = roster
+                .iter()
+                .find(|d| d.serial == serial.trim() && d.status == "device")
+                .unwrap();
+            let capture = run_adb(&["-s", &device.serial, "exec-out", "screencap", "-p"]).unwrap();
+            assert!(capture.status.success());
+            let screen = image::load_from_memory(&capture.stdout).unwrap();
+            (device.clone(), screen)
+        })
+        .collect();
+    let streams = Rc::new(RefCell::new(Streams::default()));
+    let jobs = streams.clone();
+    let (report, result) = std::sync::mpsc::channel();
+    gpui_platform::application()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            let config = tempfile::tempdir().unwrap();
+            initialize_at(cx, jobs, config.path().join("preferences.json"));
+            crate::show_manager(cx).unwrap();
+            cx.spawn(async move |cx| {
+                let _config = config;
+                let check = check_device_displays(devices, cx).await;
+                report.send(check.map_err(|e| e.to_string())).unwrap();
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    streams.borrow_mut().shutdown();
+    result.recv().unwrap().unwrap();
+}
+
+async fn check_device_displays(
+    devices: Vec<(AdbDevice, image::DynamicImage)>,
+    cx: &mut AsyncApp,
+) -> gpui::Result<()> {
+    let manager = cx.read_global::<Desktop, _>(|d, _| d.manager.unwrap());
+    let manager_size = manager.update(cx, |_, window, _| window.viewport_size())?;
+    let mut previous: Option<(WindowHandle<Mirror>, gpui::Size<Pixels>)> = None;
+    let dir = std::env::var_os("DROIDPILOT_PREVIEW_DIR").map(PathBuf::from);
+    for (i, (device, screen)) in devices.into_iter().enumerate() {
+        manager.update(cx, |_, w, cx| open_device(device.clone(), w, cx))??;
+        let handle = cx.read_global::<Desktop, _>(|d, _| d.devices[&device.serial]);
+        ready(handle, cx).await?;
+        let image = handle.read_with(cx, |view, _| view.picture.clone().unwrap())?;
+        let (w, h) = super::dimensions(&image);
+        println!(
+            "Device {i}: Android {}x{}, decoded {w}x{h}",
+            screen.width(),
+            screen.height()
+        );
+        if let Some(dir) = &dir {
+            std::fs::create_dir_all(dir)?;
+            screen.save(dir.join(format!("android-{i}.png")))?;
+            super::save_frame(&image, &dir.join(format!("decoded-{i}.png")), true)
+                .map_err(io::Error::other)?;
+        }
+        // Real encoders can round the requested dimensions to a multiple of 8 or 16.
+        ensure(
+            u32::from(w).abs_diff(screen.width()) < 16
+                && u32::from(h).abs_diff(screen.height()) < 16,
+            "capture did not use this device's native display resolution",
+        )?;
+        for (label, requested) in [
+            ("initial", None),
+            ("narrow", Some((420., 560.))),
+            ("wide", Some((800., 320.))),
+        ] {
+            if let Some((width, height)) = requested {
+                handle.update(cx, |_, win, _| {
+                    win.resize(gpui::size(px(width), px(height)))
+                })?;
+            }
+            tick(cx).await;
+            save_preview(handle, &format!("window-{i}-{label}.png"), cx)?;
+            handle.update(cx, |view, window, _| {
+                let viewport = window.viewport_size();
+                let available = gpui::size(
+                    viewport.width - px(crate::style::RAIL_WIDTH),
+                    viewport.height,
+                );
+                let rect = view.drawn.borrow().as_ref().unwrap().bounds;
+                println!(
+                    "  {label}: viewport {viewport:?}, picture {rect:?}, scale {}",
+                    window.scale_factor()
+                );
+                let gap = available - rect.size;
+                if requested.is_none()
+                    && viewport.width > px(246.)
+                    && viewport.height > px(226.)
+                    && !window.is_fullscreen()
+                    && !window.is_maximized()
+                {
+                    ensure(
+                        gap.width.max(gap.height) <= px(2.),
+                        "the device window was not fitted to its first frame",
+                    )?;
+                }
+                ensure(
+                    gap.width >= -px(1.)
+                        && gap.height >= -px(1.)
+                        && gap.width.min(gap.height) <= px(1.)
+                        && (rect.left() - gap.width * 0.5).abs() <= px(1.)
+                        && (rect.top() - gap.height * 0.5).abs() <= px(1.)
+                        && (rect.size.width - rect.size.height * (f32::from(w) / f32::from(h)))
+                            .abs()
+                            <= px(1.),
+                    "picture must fit the available area, centered and in the device aspect ratio",
+                )?;
+                let last = point(rect.right() - px(0.01), rect.bottom() - px(0.01));
+                ensure(
+                    super::video_point(rect, (w, h), rect.origin, false) == Some((0, 0))
+                        && super::video_point(rect, (w, h), last, false)
+                            == Some((i32::from(w) - 1, i32::from(h) - 1)),
+                    "the edges of the picture must map to the edges of the device",
+                )
+            })??;
+        }
+        ensure(
+            manager.update(cx, |_, window, _| window.viewport_size())? == manager_size,
+            "device capture resized the manager",
+        )?;
+        if let Some((other, expected)) = previous {
+            ensure(
+                other.update(cx, |_, window, _| window.viewport_size())? == expected,
+                "device capture resized a different mirror",
+            )?;
+        }
+        previous = Some((
+            handle,
+            handle.update(cx, |_, window, _| window.viewport_size())?,
+        ));
+    }
+    Ok(())
+}
+
 #[path = "gesture_window_tests.rs"]
 mod gestures;
 use gestures::gesture_windows;
