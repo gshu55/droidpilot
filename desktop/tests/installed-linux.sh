@@ -22,6 +22,10 @@ for attempt in $(seq 1 60); do
     if ! kill -0 "$app" || [ "$attempt" = 60 ]; then cat "$runtime/app-x11.log"; exit 1; fi
     sleep 0.5
 done
+timeout 10 "$binary"
+kill -0 "$app"
+test "$(xwininfo -root -tree | grep -c 'DroidPilot · 设备管理')" = 1
+echo "Repeated X11 launch kept the original process and a single manager window"
 kill "$app"; wait "$app" || true
 app=
 echo "Device manager opened on X11"
@@ -44,6 +48,9 @@ for attempt in $(seq 1 60); do
            attached && index($0, surface ".commit(") { presented = 1 }
            END { exit !presented }
        ' "$runtime/app-wayland.log"; then
+        timeout 10 env -u DISPLAY XDG_SESSION_TYPE=wayland "$binary"
+        kill -0 "$app"
+        echo "Repeated Wayland launch returned to the original process"
         echo "Device manager presented a frame on Wayland"
         exit 0
     fi

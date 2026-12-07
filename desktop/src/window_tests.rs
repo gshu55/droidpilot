@@ -546,9 +546,14 @@ fn native_pin_and_tray_restore() {
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             let temp = tempfile::tempdir().unwrap();
+            let instance = crate::instance::Instance::acquire(temp.path(), false)
+                .unwrap()
+                .unwrap();
             initialize_at(cx, Default::default(), temp.path().join("prefs.json"));
             crate::show_manager(cx).unwrap();
+            crate::watch_launches(instance.events.clone(), cx);
             cx.spawn(async move |cx| {
+                let _instance = instance;
                 let result = check_pin_and_tray(temp.path(), cx).await;
                 let quit_requested = result.is_ok();
                 send.send(result.map_err(|e| e.to_string())).unwrap();
@@ -570,7 +575,7 @@ fn native_pin_and_tray_restore() {
 async fn check_pin_and_tray(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::Result<()> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, PostMessageW, SC_CLOSE, WM_COMMAND, WM_LBUTTONUP,
+        GWL_EXSTYLE, GetWindowLongPtrW, IsIconic, PostMessageW, SC_CLOSE, WM_COMMAND, WM_LBUTTONUP,
         WM_SYSCOMMAND, WS_EX_TOPMOST,
     };
     let close_from_titlebar = |handle: gpui::AnyWindowHandle, cx: &mut AsyncApp| {
@@ -643,6 +648,34 @@ async fn check_pin_and_tray(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::
     cx.update_window(manager.into(), |_, w, cx| {
         enter(w, cx, "$DroidPilotTrayTest = 'session-preserved'")
     })?;
+    let native_manager = manager.update(cx, |_, w, _| {
+        let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(w).unwrap().as_raw()
+        else {
+            unreachable!()
+        };
+        w.minimize_window();
+        raw.hwnd.get()
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while unsafe { IsIconic(native_manager as _) } == 0 {
+        ensure(Instant::now() < deadline, "manager did not minimize")?;
+        tick(cx).await;
+    }
+    relaunch(temp, cx).await?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while unsafe { IsIconic(native_manager as _) } != 0 {
+        ensure(
+            Instant::now() < deadline,
+            "second launch did not restore minimized manager",
+        )?;
+        tick(cx).await;
+    }
+    ensure(
+        cx.update(|app| {
+            app.global::<Desktop>().manager == Some(manager) && app.windows().len() == 3
+        }),
+        "second launch opened another manager or changed device windows",
+    )?;
     close_from_titlebar(manager.into(), cx)?;
     let deadline = Instant::now() + Duration::from_secs(8);
     while !cx.update(|app| app.global::<Desktop>().hidden_manager.is_some()) {
@@ -662,6 +695,29 @@ async fn check_pin_and_tray(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::
     let deadline = Instant::now() + Duration::from_secs(8);
     while !cx.update(|app| app.windows().is_empty()) {
         ensure(Instant::now() < deadline, "device windows did not close")?;
+        tick(cx).await;
+    }
+    relaunch(temp, cx).await?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let reopened = loop {
+        if let Some(handle) = cx.update(|app| app.global::<Desktop>().manager) {
+            break handle;
+        }
+        ensure(
+            Instant::now() < deadline,
+            "second launch did not restore the stowed manager",
+        )?;
+        tick(cx).await;
+    };
+    close_from_titlebar(reopened.into(), cx)?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !cx
+        .update(|app| app.windows().is_empty() && app.global::<Desktop>().hidden_manager.is_some())
+    {
+        ensure(
+            Instant::now() < deadline,
+            "relaunched manager did not return to tray",
+        )?;
         tick(cx).await;
     }
     let [show, quit] = crate::tray::TEST_MENU_COMMANDS.get();
@@ -729,6 +785,18 @@ async fn check_pin_and_tray(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::
         PostMessageW(tray.window_handle(), WM_COMMAND, quit as usize, 0)
     });
     ensure(posted != 0, "failed to deliver the tray quit command")
+}
+
+async fn relaunch(directory: &std::path::Path, cx: &mut AsyncApp) -> gpui::Result<()> {
+    let mut command = crate::instance::tests::secondary(directory);
+    let status = cx
+        .background_executor()
+        .spawn(async move { command.status() })
+        .await?;
+    ensure(
+        status.success(),
+        "second application process did not exit successfully",
+    )
 }
 
 fn device_output(serial: &str, args: &[&str]) -> gpui::Result<String> {

@@ -45,6 +45,9 @@ jobs:
       - if: runner.os == 'Windows'
         run: cargo test --locked -p droidpilot-desktop --features window-tests embedded_terminal_has_no_visible_console -- --ignored --test-threads=1
       - if: runner.os == 'Windows'
+        name: Restore the existing manager on repeated launches and from the tray
+        run: cargo test --locked -p droidpilot-desktop --features window-tests native_pin_and_tray_restore -- --ignored --test-threads=1
+      - if: runner.os == 'Windows'
         name: Replace a running portable executable, restart it and verify rollback
         run: cargo test --locked -p droidpilot-desktop --features window-tests --bin droidpilot-desktop updater::install::tests::install_packaged_update -- --ignored --exact
       - if: runner.os != 'Linux'

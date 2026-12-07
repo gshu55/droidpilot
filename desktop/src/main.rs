@@ -4,6 +4,7 @@ mod automation;
 mod control;
 mod device_id;
 mod feedback;
+mod instance;
 mod manager;
 mod mirror;
 mod preview;
@@ -57,7 +58,17 @@ fn write_clipboard(item: ClipboardItem, cx: &mut App) {
     cx.write_to_clipboard(item);
 }
 
-fn main() {
+fn main() -> anyhow::Result<()> {
+    let restarting = std::env::args_os()
+        .skip(1)
+        .any(|argument| argument == updater::RESTART_ARG);
+    let directory = dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("DroidPilot");
+    let Some(instance) = instance::Instance::acquire(&directory, restarting)? else {
+        return Ok(());
+    };
+    let activations = instance.events.clone();
     let streams = Rc::new(RefCell::new(Streams::default()));
     let running = streams.clone();
     let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
@@ -68,9 +79,25 @@ fn main() {
     });
     app.run(move |cx| {
         initialize(cx, running);
+        watch_launches(activations, cx);
         cx.activate(true);
     });
     streams.borrow_mut().shutdown();
+    drop(instance);
+    Ok(())
+}
+
+fn watch_launches(activations: async_channel::Receiver<()>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while activations.recv().await.is_ok() {
+            cx.update(|cx| {
+                if show_manager(cx).is_ok() {
+                    cx.activate(true);
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 fn initialize(cx: &mut App, running: Rc<RefCell<Streams>>) {
@@ -200,7 +227,25 @@ fn window_options(title: String, bounds: Bounds<Pixels>, min: Size<Pixels>) -> W
 fn show_manager(cx: &mut App) -> gpui::Result<()> {
     if let Some(handle) = cx.global::<Desktop>().manager
         && handle
-            .update(cx, |_, window, _| window.activate_window())
+            .update(cx, |_, window, _| {
+                #[cfg(target_os = "macos")]
+                {
+                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                    if let Ok(handle) = HasWindowHandle::window_handle(window)
+                        && let RawWindowHandle::AppKit(handle) = handle.as_raw()
+                    {
+                        // Ordering an AppKit window forward does not leave the Dock by itself.
+                        let view =
+                            unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+                        if let Some(native) = view.window()
+                            && native.isMiniaturized()
+                        {
+                            native.deminiaturize(None);
+                        }
+                    }
+                }
+                window.activate_window();
+            })
             .is_ok()
     {
         return Ok(());
