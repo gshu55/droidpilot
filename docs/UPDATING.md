@@ -1,40 +1,56 @@
 # 在线更新与发布
 
-主窗口的「关于」页面从以下地址检查正式版更新。原生版和经典版使用同一个更新源。
+正式版本仅发布 Windows x64 安装版和便携版。原生版和已有更新功能的经典版共用更新地址：
 
 `https://github.com/gshu55/droidpilot/releases/latest/download/latest.json`
 
-点击一次「检查更新」即可检查、下载、安装并重启。原生版先用内置公钥验证对应标签的 `latest.json.sig`，再按签名清单中的平台、字节数及 SHA-256 验证下载文件。下载或校验失败时原程序继续运行，可用同一按钮重试。经典版沿用 Tauri 的更新包签名。
+在主窗口「关于」中点击「检查更新」即可检查、下载、安装并重启。原生版先验证对应标签的 `latest.json.sig`，再按签名清单校验安装包或便携版的字节数与 SHA-256。经典版继续验证 NSIS 安装包签名。
 
-有正在进行的录屏、终端或传输任务时，请先结束任务再点击更新。
+有录屏、终端或传输任务时，请先结束任务再点击更新。
 
-## 首次配置
+## 本地发布
 
-独立签名密钥已生成在本地 `.release-signing/droidpilot.key`，公钥已写入
-`src-tauri/tauri.conf.json`。该目录被 Git 忽略。备份私钥，不要提交到仓库或输出到日志。
+需要 Windows x64、Rust MSVC 工具链、Windows SDK、Node.js、pnpm 和 PowerShell 7。首次执行 `pnpm install --frozen-lockfile` 安装打包工具。
 
-在仓库 Settings → Secrets and variables → Actions 中添加：
+签名私钥沿用本地 `.release-signing/droidpilot.key`，目录已被 Git 忽略。也可以用 `-SigningKey` 指定私钥文件，或设置 `TAURI_SIGNING_PRIVATE_KEY` 与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。公钥保存在 `src-tauri/tauri.conf.json`。备份原私钥，不要重新生成、提交或输出私钥，否则旧客户端无法验证更新。此签名用于自动更新，与 Windows Authenticode 代码签名不同。
 
-- `TAURI_SIGNING_PRIVATE_KEY`：上述私钥文件的完整内容。
-- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：本次密钥没有密码，可不设置；更换加密密钥时才需提供密码。
+1. 同步 `package.json`、`src-tauri/tauri.conf.json`、三个应用 Cargo 清单及两个 Cargo 锁文件的版本。
+2. 添加 `docs/releases/vX.Y.Z.md`。
+3. 在项目根目录执行：
 
-不要使用 Portiva 的签名私钥，也不要在后续版本中重新生成密钥，否则已安装客户端不能验证更新。
-签名与 Windows Authenticode 是不同机制，此处不提供 Windows 代码签名证书。
+   ```powershell
+   pnpm release:prepare -Tag vX.Y.Z
+   ```
 
-## 发布新版
+   脚本运行发布清单、Rust、终端界面、单实例和便携版更新测试，本地编译原生 Release，打包并签名 NSIS 安装包、更新清单。默认输出为 `target/releases/vX.Y.Z/`，可用 `-OutputDirectory` 指定新的输出目录。它会拒绝已有输出目录，避免混入旧文件。
 
-1. 同步原生桌面版、共享设备库、经典版的 Cargo 清单和锁文件，以及 `package.json` 和 `src-tauri/tauri.conf.json` 的应用版本。
-2. 添加对应的 `docs/releases/vX.Y.Z.md`。
-3. 提交并推送到 main，从这个分支手动运行 Release。也可推送匹配版本的 `vX.Y.Z` 标签触发发布。
-4. Actions 测试、打包各平台，生成经典版更新包，并签署包含五种安装形式的 `latest.json`。签名文件为 `latest.json.sig`。从 main 发布时，工作流在这些步骤成功后为同一提交建立版本标签。
-5. 所有文件先上传到草稿 Release，再发布为 latest，避免客户端读到不完整的更新。
+4. 提交代码并推送到 `main`，再执行：
 
-重试已标记的版本时选择原标签。工作流可以继续上传已有草稿，发布前会核对资产清单和标签对应的提交。
+   ```powershell
+   pnpm release:publish -Tag vX.Y.Z
+   ```
 
-## 平台与首次迁移
+   发布脚本使用 `GH_TOKEN`、`GITHUB_TOKEN` 或 Git 保存的 GitHub 登录凭据。它要求工作区干净、当前提交已推送到 `origin/main`，核对版本、签名、文件完整性和精确资产列表。随后建立指向同一提交的版本标签，将六个文件上传到草稿 Release，核对服务端 SHA-256 后发布为 latest。推送标签不会触发重复构建。
 
-2.0.0、2.0.1 原生版和 1.1.2 及更早的经典版需手动安装一次支持在线更新的版本。已有更新功能的经典版 Windows x64、macOS arm64 可以使用原有公钥升级。
+上传失败可对原目录重试。相同草稿中已完整上传的文件会跳过，内容冲突会停止；已公开版本不能覆盖。
 
-- Windows 原生安装版使用 NSIS 自动安装，便携版会在原文件名和路径直接更新。经典版绿色版首次迁移时使用 NSIS 安装。
-- Linux amd64、arm64 使用对应架构的 Debian 包，通过系统授权交给 apt 安装和处理依赖。
-- macOS arm64 原生版校验 ZIP 内的应用签名后替换现有 .app。经典版通过 .app.tar.gz 更新。应用使用 ad-hoc 签名。
+| 文件 | 用途 |
+| --- | --- |
+| `DroidPilot_X.Y.Z_x64-setup.exe` | Windows x64 安装版，保留已安装程序的 `droidpilot.exe` 名称 |
+| `DroidPilot_X.Y.Z_x64-setup.exe.sig` | 经典版更新签名 |
+| `DroidPilot_vX.Y.Z_windows_x64_portable.exe` | Windows x64 便携版 |
+| `latest.json` | 安装版、便携版更新信息与完整性清单 |
+| `latest.json.sig` | 原生版更新清单签名 |
+| `SHA256SUMS.txt` | 五个发布文件的 SHA-256 |
+
+## Actions 备用发布
+
+也可从 `main` 手动运行 **Release Windows** 工作流，执行同一套 Windows 编译与发布脚本，并在独立运行器中检查从上一正式版安装升级和自动重启。
+
+在仓库 Settings → Secrets and variables → Actions 中配置 `TAURI_SIGNING_PRIVATE_KEY` 为同一私钥文件的完整内容；加密私钥还需要 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。当前密钥无密码。
+
+## 旧版迁移
+
+2.0.2、2.0.3 的 Windows 原生版可以直接在线升级，已有更新功能的经典版 Windows x64 继续通过原入口升级。安装版使用 NSIS 更新，便携版在原路径和文件名更新。2.0.0、2.0.1 原生版和 1.1.2 及更早经典版需手动安装一次。
+
+Linux 和 macOS 的历史发布包保留在原版本中，后续正式发布只生成 Windows 包。

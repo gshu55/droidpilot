@@ -1,3 +1,4 @@
+param([string]$AssetDirectory = 'release-assets')
 $ErrorActionPreference = 'Stop'
 $previous = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw 'Could not read the previous release' }
@@ -16,7 +17,7 @@ $exe = Join-Path $install 'droidpilot.exe'
 if (!(Test-Path -LiteralPath (Join-Path $install 'uninstall.exe')) -or (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $previous.tag_name.Substring(1)) {
     throw 'Previous installation was not detected at its original path'
 }
-$setup = @(Get-ChildItem -Path 'release-assets/*_x64-setup.exe' -File)
+$setup = @(Get-ChildItem -Path "$AssetDirectory/*_x64-setup.exe" -File)
 if ($setup.Count -ne 1) { throw 'Expected a single new installer' }
 $update = Start-Process -FilePath $setup[0].FullName -ArgumentList '/P /UPDATE /R /ARGS --droidpilot-updated' -PassThru -WindowStyle Hidden
 if (!$update.WaitForExit(90000) -or $update.ExitCode -ne 0) { throw 'Automatic installation failed' }

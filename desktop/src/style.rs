@@ -143,7 +143,7 @@ impl Palette {
     }
 }
 
-fn mix(a: u32, b: u32, amount: f32) -> u32 {
+pub(crate) fn mix(a: u32, b: u32, amount: f32) -> u32 {
     let ch = |shift: u32| {
         let x = ((a >> shift) & 255) as f32;
         let y = ((b >> shift) & 255) as f32;
@@ -162,7 +162,7 @@ fn luminance(rgb: u32) -> f32 {
     };
     0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
 }
-fn contrast(a: u32, b: u32) -> f32 {
+pub(crate) fn contrast(a: u32, b: u32) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }

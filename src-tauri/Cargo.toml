@@ -1,6 +1,6 @@
 [package]
 name = "droidpilot"
-version = "2.0.3"
+version = "2.0.4"
 description = "Desktop Android device control assistant"
 authors = ["you"]
 edition = "2021"

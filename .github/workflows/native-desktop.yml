@@ -1,10 +1,6 @@
 name: Native desktop
 on:
   workflow_call:
-    inputs:
-      release:
-        type: boolean
-        default: false
   workflow_dispatch:
   pull_request:
     paths:
@@ -28,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.release && '["windows-2025","ubuntu-24.04","ubuntu-24.04-arm","macos-15"]' || '["windows-2025","ubuntu-24.04","ubuntu-24.04-arm","macos-15","macos-15-intel"]') }}
+        os: [windows-2025, ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     env:
       CARGO_INCREMENTAL: '0'
@@ -47,6 +43,9 @@ jobs:
       - if: runner.os == 'Windows'
         name: Restore the existing manager on repeated launches and from the tray
         run: cargo test --locked -p droidpilot-desktop --features window-tests native_pin_and_tray_restore -- --ignored --test-threads=1
+      - if: runner.os == 'Windows'
+        name: Check terminal colors in light and dark themes
+        run: cargo test --locked -p droidpilot-desktop --features window-tests native_terminal_colors -- --ignored --test-threads=1
       - if: runner.os == 'Windows'
         name: Replace a running portable executable, restart it and verify rollback
         run: cargo test --locked -p droidpilot-desktop --features window-tests --bin droidpilot-desktop updater::install::tests::install_packaged_update -- --ignored --exact
@@ -118,7 +117,6 @@ jobs:
           if-no-files-found: error
 
   classic:
-    if: ${{ !inputs.release }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

@@ -27,6 +27,8 @@ DroidPilot 的原生桌面版使用 Rust 和 GPUI。启动后进入设备管理�
 
 项目根目录使用 `cargo run --locked` 启动，使用 `cargo build --release --locked` 构建。Windows 可直接打开 `target/release/droidpilot-desktop.exe`。也可以用 `npm run dev` 和 `npm run build` 执行相同操作。原生版不需要安装前端依赖。
 
+正式版本仅发布 Windows x64 安装版和便携版。使用 `pnpm release:prepare -Tag vX.Y.Z` 在 Windows 本地测试、编译和签名，再使用 `pnpm release:publish -Tag vX.Y.Z` 上传发布，完整步骤见 [在线更新与发布](docs/UPDATING.md)。
+
 首次编译需要按 `rust-toolchain.toml` 安装 Rust，以及本机 C/C++ 构建工具。投屏使用内置 scrcpy 服务端和进程内的 OpenH264 解码，按各设备的屏幕分辨率采集，默认上限为 30 帧/秒。设备窗口随画面方向调整，缩放窗口时等比显示完整画面。
 
 | 系统 | 图形启动方式 | 构建环境 |

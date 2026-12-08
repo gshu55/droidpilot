@@ -1,7 +1,7 @@
 {
   "name": "droidpilot",
   "private": true,
-  "version": "2.0.3",
+  "version": "2.0.4",
   "type": "module",
   "scripts": {
     "start": "cargo run --locked",
@@ -11,6 +11,8 @@
     "build:web": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "clean": "rimraf dist src-tauri/target",
+    "release:prepare": "pwsh -NoProfile -File .github/scripts/prepare-release.ps1",
+    "release:publish": "pwsh -NoProfile -File .github/scripts/publish-release.ps1",
     "tauri": "tauri",
     "build:win:exe": "tauri build --bundles nsis",
     "build:win:portable": "tauri build --no-bundle",

@@ -25,10 +25,6 @@ use std::{
 
 const ROW_HEIGHT: f32 = 20.;
 const FONT_SIZE: f32 = 14.;
-const LIGHT_ANSI: [u32; 16] = [
-    0x171a21, 0x9f2638, 0x216731, 0x805508, 0x2451a5, 0x783d94, 0x136673, 0x666d76, 0x535c68,
-    0xa61e34, 0x126035, 0x795204, 0x16469c, 0x6c338e, 0x005c68, 0x333840,
-];
 const FG: u32 = 0xe4eaf3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -489,12 +485,41 @@ fn cell_style(c: &Cell, theme: Palette) -> HighlightStyle {
     if c.flags.contains(Flags::INVERSE) {
         std::mem::swap(&mut fg, &mut bg);
     }
+    let dim = c.flags.contains(Flags::DIM);
+    if dim {
+        fg = mix(fg, bg, 0.35);
+    }
+    // Resolve against the cell's actual background, including reverse video. ANSI backgrounds
+    // retain their colors; only unreadable foregrounds are adjusted, for all ANSI color formats.
+    if fg != theme.ink || bg != theme.paper {
+        fg = readable_foreground(fg, bg, if dim { 3. } else { 4.5 });
+    }
     HighlightStyle {
         color: (fg != theme.ink).then(|| rgb(fg).into()),
         background_color: (bg != theme.paper).then(|| rgb(bg).into()),
         font_weight: c.flags.contains(Flags::BOLD).then_some(FontWeight::BOLD),
         ..Default::default()
     }
+}
+
+fn readable_foreground(mut fg: u32, bg: u32, minimum: f32) -> u32 {
+    if contrast(fg, bg) >= minimum {
+        return fg;
+    }
+    let target = if contrast(0, bg) > contrast(WHITE, bg) {
+        0
+    } else {
+        WHITE
+    };
+    while contrast(fg, bg) < minimum {
+        let next = mix(fg, target, 0.12);
+        // Integer channels can stop changing before reaching the required contrast.
+        if next == fg {
+            return target;
+        }
+        fg = next;
+    }
+    fg
 }
 
 fn color(c: Color, theme: Palette) -> u32 {
@@ -506,9 +531,7 @@ fn color(c: Color, theme: Palette) -> u32 {
         Color::Spec(s) => u32::from_be_bytes([0, s.r, s.g, s.b]),
         Color::Named(NamedColor::Background) => theme.paper,
         Color::Named(NamedColor::Foreground) => theme.ink,
-        Color::Named(n) if !theme.dark && (n as usize) < 16 => LIGHT_ANSI[n as usize],
         Color::Named(n) => BASIC.get(n as usize).copied().unwrap_or(theme.ink),
-        Color::Indexed(i @ 0..16) if !theme.dark => LIGHT_ANSI[i as usize],
         Color::Indexed(i @ 0..16) => BASIC[i as usize],
         Color::Indexed(i @ 16..232) => {
             let n = i - 16;
@@ -814,8 +837,83 @@ impl EntityInputHandler for Terminal {
 #[cfg(test)]
 mod tests {
     use super::{Config, GridSize, Output, Processor, Replies, Session, Term};
+    use crate::style::{DEFAULT_BLUE, Mode, Palette, contrast};
+    use gpui::WindowAppearance;
     use std::thread;
     use std::time::{Duration, Instant};
+
+    fn sample_colors(sgr: &str, theme: Palette) -> (u32, u32) {
+        let mut grid = Term::new(
+            Config::default(),
+            &GridSize { rows: 2, cols: 80 },
+            Replies::default(),
+        );
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut grid, format!("\x1b[{sgr}mX").as_bytes());
+        let style = super::cell_style(&grid.grid()[super::Line(0)][super::Column(0)], theme);
+        let unpack = |c: Option<gpui::Hsla>, fallback| {
+            c.map(|c| {
+                let c = c.to_rgb();
+                ((c.r * 255.).round() as u32) << 16
+                    | ((c.g * 255.).round() as u32) << 8
+                    | (c.b * 255.).round() as u32
+            })
+            .unwrap_or(fallback)
+        };
+        (
+            unpack(style.color, theme.ink),
+            unpack(style.background_color, theme.paper),
+        )
+    }
+
+    #[test]
+    fn terminal_colors_keep_input_and_predictions_readable() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let theme = Palette::new(mode, DEFAULT_BLUE, WindowAppearance::Light);
+            for sgr in [
+                "0",
+                "93",
+                "37;40",
+                "30;47",
+                "38;5;226",
+                "38;2;255;255;0",
+                "38;5;238",
+                "7;93",
+                "38;2;3;3;3;48;2;117;117;117",
+            ] {
+                let (fg, bg) = sample_colors(sgr, theme);
+                assert!(
+                    contrast(fg, bg) >= 4.49,
+                    "{mode:?}, SGR {sgr}: #{fg:06x} on #{bg:06x}"
+                );
+            }
+            let (normal, bg) = sample_colors("36", theme);
+            let (dim, dim_bg) = sample_colors("2;36", theme);
+            assert_eq!(bg, dim_bg);
+            assert!(contrast(dim, bg) >= 2.99);
+            assert!(
+                contrast(dim, bg) < contrast(normal, bg),
+                "SGR 2 must remain visibly dimmer"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_backgrounds_and_readable_explicit_colors_keep_their_values() {
+        let light = Palette::new(Mode::Light, DEFAULT_BLUE, WindowAppearance::Light);
+        let dark = Palette::new(Mode::Dark, DEFAULT_BLUE, WindowAppearance::Dark);
+        for sgr in ["37;40", "30;47", "30;48;5;226", "30;48;2;123;180;220"] {
+            assert_eq!(
+                sample_colors(sgr, light).1,
+                sample_colors(sgr, dark).1,
+                "SGR {sgr}"
+            );
+        }
+        assert_eq!(sample_colors("38;2;128;0;0", light).0, 0x800000);
+        assert_eq!(sample_colors("38;2;128;255;255", dark).0, 0x80ffff);
+        assert_eq!(sample_colors("31m\x1b[0", light), (light.ink, light.paper));
+        assert_eq!(sample_colors("31m\x1b[0", dark), (dark.ink, dark.paper));
+    }
 
     #[cfg(feature = "window-tests")]
     #[gpui::test]

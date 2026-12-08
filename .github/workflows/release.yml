@@ -1,66 +1,30 @@
-name: Release
+name: Release Windows
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  verify:
-    runs-on: ubuntu-24.04
-    outputs:
-      tag: ${{ steps.version.outputs.tag }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Verify release tag and versions
-        id: version
-        run: |
-          tag="v$(node -p "require('./package.json').version")"
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            test "$GITHUB_REF_NAME" = "$tag"
-          else
-            test "$GITHUB_REF" = refs/heads/main
-          fi
-          node .github/scripts/release-assets.mjs verify "$tag"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
-  native:
-    needs: verify
-    uses: ./.github/workflows/native-desktop.yml
-    with:
-      release: true
-
-  updates:
-    needs: [verify, native]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows-x86_64
-            runner: windows-2025
-            target: x86_64-pc-windows-msvc
-            artifact: DroidPilot-Windows-X64
-          - platform: darwin-aarch64
-            runner: macos-15
-            target: aarch64-apple-darwin
-            artifact: DroidPilot-macOS-ARM64
-    runs-on: ${{ matrix.runner }}
+  windows:
+    runs-on: windows-2025
     defaults:
       run:
-        shell: bash
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: native-package
+          fetch-depth: 0
+      - name: Check release source
+        run: |
+          if ($env:GITHUB_REF -ne 'refs/heads/main') { throw 'Run the release workflow from main' }
+          $tag = 'v' + (Get-Content package.json -Raw | ConvertFrom-Json).version
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -68,102 +32,23 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      - uses: Swatinem/rust-cache@v2
       - run: pnpm install --frozen-lockfile
-      - name: Sign the tested native app for existing installations
+      - name: Test, build and sign Windows packages
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
-        run: |
-          set -euo pipefail
-          test -n "$TAURI_SIGNING_PRIVATE_KEY"
-          tag="$RELEASE_TAG"
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            root="src-tauri/target/${{ matrix.target }}/release"
-            mkdir -p "$root"
-            cp native-package/droidpilot-desktop.exe "$root/droidpilot.exe"
-            # Preserve the executable name used by the installed 1.x version.
-            pnpm tauri bundle --ci --target ${{ matrix.target }} --bundles nsis --config '{"bundle":{"windows":{"webviewInstallMode":{"type":"skip"}}}}'
-            node .github/scripts/release-assets.mjs stage "$tag" windows-x86_64 "$root"
-          else
-            ditto -x -k "native-package/DroidPilot-${tag#v}-arm64.app.zip" "$RUNNER_TEMP/update"
-            mkdir -p release-assets
-            pkg="release-assets/DroidPilot-${tag#v}-arm64.app.tar.gz"
-            (cd "$RUNNER_TEMP/update" && tar -czf "$GITHUB_WORKSPACE/$pkg" DroidPilot.app)
-            pnpm tauri signer sign "$pkg"
-            node .github/scripts/release-assets.mjs stage "$tag" darwin-aarch64 "$pkg"
-          fi
-      - name: Upgrade the previous Windows installation and check automatic restart
-        if: runner.os == 'Windows'
-        shell: pwsh
+        run: ./.github/scripts/prepare-release.ps1 -Tag $env:RELEASE_TAG
+      - name: Check installed upgrade and automatic restart on this disposable runner
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./.github/scripts/test-windows-update.ps1
+        run: ./.github/scripts/test-windows-update.ps1 -AssetDirectory "target/releases/$env:RELEASE_TAG"
       - uses: actions/upload-artifact@v4
         with:
-          name: updates-${{ matrix.platform }}
-          path: release-assets/*
+          name: DroidPilot-Windows-X64
+          path: target/releases/${{ env.RELEASE_TAG }}/*
           if-no-files-found: error
-
-  publish:
-    needs: [verify, updates]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    env:
-      RELEASE_TAG: ${{ needs.verify.outputs.tag }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: updates-*
-          path: release-assets
-          merge-multiple: true
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: DroidPilot-Linux-*
-          path: release-assets
-          merge-multiple: true
-      - uses: actions/download-artifact@v4
-        with:
-          name: DroidPilot-macOS-ARM64
-          path: release-assets
-      - name: Generate updater manifest for verified assets
-        run: node .github/scripts/release-assets.mjs merge "$RELEASE_TAG"
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Sign the native update manifest for all platforms
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm tauri signer sign release-assets/latest.json
-      - name: Verify manifest signature and generate checksums
-        run: node .github/scripts/release-assets.mjs checksums "$RELEASE_TAG"
-      - name: Publish verified assets
+      - name: Upload verified packages and publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tag="$RELEASE_TAG"
-          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
-            git fetch origin "refs/tags/$tag:refs/tags/$tag"
-            test "$(git rev-list -n1 "$tag")" = "$GITHUB_SHA"
-          else
-            git tag "$tag" "$GITHUB_SHA"
-            git push origin "refs/tags/$tag"
-          fi
-          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
-            test "$draft" = true || { echo "$tag has already been published"; exit 1; }
-          else
-            gh release create "$tag" --draft --verify-tag --title "DroidPilot $tag" --notes-file "docs/releases/$tag.md"
-          fi
-          gh release upload "$tag" release-assets/* --clobber
-          gh release view "$tag" --json assets --jq '.assets[].name' | sort > "$RUNNER_TEMP/uploaded"
-          (cd release-assets && printf '%s\n' * | sort) | diff - "$RUNNER_TEMP/uploaded"
-          gh release edit "$tag" --draft=false --latest
+        run: ./.github/scripts/publish-release.ps1 -Tag $env:RELEASE_TAG

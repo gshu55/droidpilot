@@ -539,6 +539,94 @@ mod gestures;
 use gestures::gesture_windows;
 
 #[test]
+#[ignore = "requires an interactive Windows desktop and PowerShell"]
+fn native_terminal_colors() {
+    let (send, recv) = std::sync::mpsc::channel();
+    gpui_platform::application()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            let temp = tempfile::tempdir().unwrap();
+            initialize_at(cx, Default::default(), temp.path().join("prefs.json"));
+            crate::show_manager(cx).unwrap();
+            cx.spawn(async move |cx| {
+                let result = check_terminal_colors(temp.path(), cx).await;
+                send.send(result.map_err(|e| e.to_string())).unwrap();
+                cx.update(crate::tray::quit);
+            })
+            .detach();
+        });
+    recv.recv().unwrap().unwrap();
+}
+
+async fn check_terminal_colors(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::Result<()> {
+    let script = temp.join("colors.ps1");
+    std::fs::write(
+        &script,
+        r#"$e = [char]27
+Set-Location $PSScriptRoot
+function global:prompt { 'PS DroidPilot> ' }
+[Console]::Write("${e}[2J${e}[H${e}[32mPS DroidPilot> ${e}[93mGet-ChildItem ${e}[36m-Path ${e}[38;2;206;145;120m'C:\test'${e}[0m`r`n")
+[Console]::Write("${e}[37;40m White text on black ${e}[0m  ${e}[30;47m Black text on white ${e}[0m`r`n")
+[Console]::Write("${e}[38;5;226m256-color yellow${e}[0m  ${e}[38;2;255;255;0mTruecolor yellow${e}[0m`r`n")
+[Console]::Write("${e}[38;5;238mInline prediction${e}[0m  ${e}[2;36mDim cyan${e}[0m`r`n`r`n")
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'ready'), 'ok')
+"#,
+    )?;
+    let manager = cx.update(|app| app.global::<Desktop>().manager.unwrap());
+    manager.update(cx, |m, w, cx| {
+        w.activate_window();
+        m.open_terminal(None, w, cx);
+    })?;
+    cx.background_executor()
+        .timer(Duration::from_millis(1600))
+        .await;
+    cx.update_window(manager.into(), |_, w, cx| {
+        type_text(&format!("& '{}'", script.display()), w, cx);
+        w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !temp.join("ready").exists() {
+        ensure(
+            Instant::now() < deadline,
+            "terminal color sample did not execute",
+        )?;
+        tick(cx).await;
+    }
+    cx.update_window(manager.into(), |_, w, cx| {
+        type_text("Get-ChildItem -Path \"$env:TEMP\" # terminal input", w, cx);
+    })?;
+    for (mode, name) in [
+        (Mode::Light, "terminal-light.png"),
+        (Mode::Dark, "terminal-dark.png"),
+    ] {
+        cx.update(|app| {
+            let mut prefs = app.global::<Desktop>().preferences.clone();
+            prefs.mode = mode;
+            crate::save_preferences(prefs, app)
+        })
+        .map_err(io::Error::other)?;
+        tick(cx).await;
+        save_preview(manager, name, cx)?;
+        let image = manager.update(cx, |_, w, _| w.render_to_image())??;
+        let count = |rgb: [u8; 3]| image.pixels().filter(|p| p.0[..3] == rgb).count();
+        ensure(
+            count([0x33, 0x39, 0x42]) > 100 && count([0xe4, 0xea, 0xf3]) > 100,
+            "terminal recolored the explicit ANSI backgrounds",
+        )?;
+        let yellow = count([255, 255, 0]);
+        ensure(
+            if mode == Mode::Light {
+                yellow == 0
+            } else {
+                yellow > 20
+            },
+            "terminal failed to adapt yellow text to the light background or altered readable dark-theme text",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires an interactive Windows desktop with a system tray"]
 fn native_pin_and_tray_restore() {
     let (send, recv) = std::sync::mpsc::channel();
