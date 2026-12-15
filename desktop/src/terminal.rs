@@ -601,12 +601,13 @@ impl Render for Terminal {
                     .flex()
                     .items_center()
                     .gap(px(9.))
-                    .px(px(14.))
-                    .h(px(47.))
-                    .bg(rgb(theme.surface))
+                    .px(px(16.))
+                    .h(px(50.))
                     .child(icon(Icon::Terminal, 17., theme.accent))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.status.clone()),
@@ -660,6 +661,7 @@ impl Render for Terminal {
                     .flex_1()
                     .min_h_0()
                     .bg(rgb(theme.paper))
+                    .rounded_b(px(PANEL_RADIUS - 1.))
                     .p(px(12.))
                     .child(
                         div()
@@ -837,7 +839,7 @@ impl EntityInputHandler for Terminal {
 #[cfg(test)]
 mod tests {
     use super::{Config, GridSize, Output, Processor, Replies, Session, Term};
-    use crate::style::{DEFAULT_BLUE, Mode, Palette, contrast};
+    use crate::style::{Mode, Palette, contrast};
     use gpui::WindowAppearance;
     use std::thread;
     use std::time::{Duration, Instant};
@@ -869,7 +871,7 @@ mod tests {
     #[test]
     fn terminal_colors_keep_input_and_predictions_readable() {
         for mode in [Mode::Light, Mode::Dark] {
-            let theme = Palette::new(mode, DEFAULT_BLUE, WindowAppearance::Light);
+            let theme = Palette::new(mode, None, WindowAppearance::Light);
             for sgr in [
                 "0",
                 "93",
@@ -900,8 +902,8 @@ mod tests {
 
     #[test]
     fn terminal_backgrounds_and_readable_explicit_colors_keep_their_values() {
-        let light = Palette::new(Mode::Light, DEFAULT_BLUE, WindowAppearance::Light);
-        let dark = Palette::new(Mode::Dark, DEFAULT_BLUE, WindowAppearance::Dark);
+        let light = Palette::new(Mode::Light, None, WindowAppearance::Light);
+        let dark = Palette::new(Mode::Dark, None, WindowAppearance::Dark);
         for sgr in ["37;40", "30;47", "30;48;5;226", "30;48;2;123;180;220"] {
             assert_eq!(
                 sample_colors(sgr, light).1,

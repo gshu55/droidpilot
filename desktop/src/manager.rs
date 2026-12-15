@@ -1,11 +1,15 @@
 use crate::feedback::Toasts;
 use crate::settings::Settings;
-use crate::{Desktop, open_device, open_tools, style::*, terminal::Terminal, workspace::Tab};
+use crate::{
+    Desktop, open_device, open_tools, style::*, terminal::Terminal, titlebar, workspace::Tab,
+};
 use droidpilot_device::{AdbDevice, list_devices};
 use gpui::{prelude::*, *};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::time::Duration;
+
+const DEVICE_ROW_HEIGHT: f32 = 84.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Page {
@@ -81,25 +85,8 @@ impl Manager {
             Page::Settings => ("main-settings", "设置", Icon::Settings),
             Page::About => ("main-about", "关于", Icon::Info),
         };
-        let fg = if active { theme.accent } else { theme.muted };
-        div()
-            .id(id)
-            .debug_selector(move || id.to_owned())
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .h(px(32.))
-            .px(px(11.))
-            .rounded(px(CONTROL_RADIUS))
-            .text_color(rgb(fg))
-            .text_size(px(12.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .when(active, |d| d.bg(rgb(theme.tint)))
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(theme.tint)))
-            .child(icon(symbol, 15., fg))
-            .child(label)
-            .on_click(cx.listener(move |v, _, w, cx| match page {
+        segment(theme, id, label, symbol, active).on_click(cx.listener(
+            move |v, _, w, cx| match page {
                 Page::Terminal => v.open_terminal(v.target.clone(), w, cx),
                 Page::Settings => v.open_settings(w, cx),
                 Page::Devices | Page::About => {
@@ -107,7 +94,8 @@ impl Manager {
                     v.choosing_target = false;
                     cx.notify();
                 }
-            }))
+            },
+        ))
     }
 
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -206,7 +194,8 @@ impl Manager {
         cx.notify();
     }
 
-    fn row(&self, device: &AdbDevice, compact: bool, cx: &mut Context<Self>) -> Div {
+    fn row(&self, index: usize, compact: bool, cx: &mut Context<Self>) -> Div {
+        let device = &self.devices[index];
         let theme = Palette::get(cx);
         let opened = cx.global::<Desktop>().devices.contains_key(&device.serial);
         let mirror = cx.global::<Desktop>().devices.get(&device.serial).copied();
@@ -214,8 +203,8 @@ impl Manager {
         let ready = device.status == "device";
         let (status, color) = match device.status.as_str() {
             "device" if opened => ("已打开", theme.accent),
-            "device" => ("在线", theme.accent),
-            "unauthorized" => ("待授权", theme.muted),
+            "device" => ("在线", theme.success()),
+            "unauthorized" => ("待授权", theme.warning()),
             "offline" => ("离线", theme.muted),
             _ => (device.status.as_str(), theme.muted),
         };
@@ -231,15 +220,8 @@ impl Manager {
         let row_button = |id: String, label: &'static str, glyph, primary| {
             let id = SharedString::from(id);
             if compact {
-                square_button(id, label, 32.)
-                    .cursor_pointer()
-                    .bg(rgb(if primary {
-                        theme.primary
-                    } else {
-                        theme.surface
-                    }))
-                    .border_1()
-                    .border_color(rgb(theme.line))
+                action_button(theme, id, label, primary)
+                    .size(px(34.))
                     .tooltip(move |_, cx| hint(label.into(), None, cx))
                     .child(icon(
                         glyph,
@@ -265,9 +247,10 @@ impl Manager {
             .into_any_element()
         } else {
             div()
-                .w(px(88.))
+                .flex_none()
+                .w(px(if compact { 88. } else { 187. }))
                 .text_center()
-                .text_size(px(11.))
+                .text_size(px(12.))
                 .text_color(rgb(theme.muted))
                 .child(if device.status == "unauthorized" {
                     "请在设备上授权"
@@ -278,26 +261,40 @@ impl Manager {
         };
         div()
             .w_full()
-            .h(px(78.))
+            .h(px(DEVICE_ROW_HEIGHT))
+            .relative()
             .flex()
             .items_center()
-            .gap(px(9.))
-            .px(px(12.))
-            .border_b_1()
-            .border_color(rgb(theme.line))
-            .bg(rgb(theme.surface))
+            .gap(px(if compact { 9. } else { 12. }))
+            .px(px(if compact { 14. } else { 20. }))
+            .when(index > 0, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(px(if compact { 67. } else { 78. }))
+                        .right(px(18.))
+                        .h(px(1.))
+                        .bg(theme.divider()),
+                )
+            })
             .child(
                 div()
-                    .size(px(44.))
+                    .size(px(if compact { 44. } else { 46. }))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(CONTROL_RADIUS))
-                    .bg(rgb(if ready { theme.tint } else { theme.paper }))
+                    .rounded(px(15.))
+                    .border_1()
+                    .border_color(theme.rim())
+                    .bg(alpha(
+                        if ready { theme.primary } else { theme.muted },
+                        if theme.dark { 0.23 } else { 0.10 },
+                    ))
                     .child(icon(
                         Icon::Phone,
-                        25.,
+                        26.,
                         if ready { theme.accent } else { theme.muted },
                     )),
             )
@@ -318,22 +315,27 @@ impl Manager {
                             })
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(15.))
+                            .text_size(px(16.))
                             .child(model),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(5.))
-                            .text_size(px(11.))
+                            .gap(px(7.))
+                            .text_size(px(12.))
                             .text_color(rgb(theme.muted))
-                            .child(crate::device_id::serial_label(
-                                &device.serial,
-                                &device.serial,
-                                theme,
-                            ))
-                            .child(div().flex_none().child(transport(device))),
+                            .child(div().flex_none().child(transport(device)))
+                            .child(div().flex_none().child("·"))
+                            .child(
+                                crate::device_id::serial_label(
+                                    &device.serial,
+                                    &device.serial,
+                                    theme,
+                                )
+                                .text_color(rgb(theme.muted))
+                                .text_size(px(12.)),
+                            ),
                     )
                     .when_some(automation.clone(), |details, progress| {
                         details.child(
@@ -351,7 +353,9 @@ impl Manager {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .text_size(px(11.))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .mr(px(if compact { 0. } else { 10. }))
                     .text_color(rgb(color))
                     .child(dot(color))
                     .child(status.to_owned()),
@@ -403,8 +407,16 @@ fn transport(device: &AdbDevice) -> &'static str {
 }
 
 impl Manager {
-    fn content(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+    fn content(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let viewport = w.viewport_size();
         let theme = Palette::get(cx);
+        let compact = viewport.width < px(700.);
+        let narrow = viewport.width < px(660.);
+        let navigation = |page, cx: &mut Context<Self>| {
+            self.navigation(page, cx)
+                .when(narrow, |b| b.px(px(5.)).gap(px(4.)))
+        };
+        let short = viewport.height < px(410.);
         let opened = &cx.global::<Desktop>().devices;
         let open_count = opened.len();
         let online = self.devices.iter().filter(|d| d.status == "device").count();
@@ -423,71 +435,73 @@ impl Manager {
             "还没有连接的设备"
         };
 
+        let inset = if compact { 16. } else { 24. };
+        let (adb_status, adb_color) = if self.error.is_some() {
+            ("ADB 异常", theme.warning())
+        } else if !self.scanned {
+            ("正在检测 ADB", theme.muted)
+        } else {
+            ("ADB 就绪", theme.success())
+        };
         let root = div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .font_family(typeface())
-            .bg(rgb(theme.paper))
+            .bg(theme.backdrop())
             .text_color(rgb(theme.ink))
+            .child(theme.reflections())
             .child(
-                div()
-                    .flex_none()
-                    .h(px(57.))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(24.))
-                    .bg(rgb(theme.surface))
-                    .border_b_1()
-                    .border_color(rgb(theme.line))
+                titlebar::bar(if compact { 62. } else { 72. }, inset, w, cx)
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(px(10.))
-                            .child(app_icon(30.))
+                            .child(app_icon(34.).grayscale(theme.dark))
                             .when(!compact, |brand| {
                                 brand.child(
                                     div()
                                         .text_size(px(18.))
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .font_weight(FontWeight::BOLD)
                                         .child("DroidPilot"),
                                 )
                             }),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(3.))
-                            .child(self.navigation(Page::Devices, cx))
-                            .child(self.navigation(Page::Terminal, cx))
-                            .child(self.navigation(Page::Settings, cx))
-                            .child(self.navigation(Page::About, cx)),
+                        segments(theme)
+                            .occlude()
+                            .child(navigation(Page::Devices, cx))
+                            .child(navigation(Page::Terminal, cx))
+                            .child(navigation(Page::Settings, cx))
+                            .child(navigation(Page::About, cx)),
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(rgb(theme.muted))
+                            .flex_1()
+                            .when(narrow, |status| status.pl(px(11.)))
                             .flex()
                             .items_center()
-                            .gap(px(7.))
-                            .child(dot(if self.error.is_some() {
-                                theme.muted
-                            } else {
-                                theme.accent
-                            }))
-                            .when(!compact, |status| {
-                                status.child(if self.error.is_some() {
-                                    "ADB 异常"
-                                } else if !self.scanned {
-                                    "正在检测 ADB"
-                                } else {
-                                    "ADB 就绪"
-                                })
-                            }),
+                            .justify_end()
+                            .gap(px(if narrow { 11. } else { 18. }))
+                            .child(
+                                div()
+                                    .id("adb-state")
+                                    .aria_label(adb_status)
+                                    .tooltip(move |_, cx| hint(adb_status.into(), None, cx))
+                                    .text_size(px(12.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.))
+                                    .child(dot(adb_color))
+                                    .when(viewport.width >= px(850.), |status| {
+                                        status.child(adb_status)
+                                    }),
+                            )
+                            .children(titlebar::controls(w, theme)),
                     ),
             );
         if self.page == Page::About {
@@ -517,12 +531,11 @@ impl Manager {
                 .flex_none()
                 .flex()
                 .items_center()
-                .px(px(15.))
+                .px(px(18.))
                 .gap(px(9.))
-                .h(px(41.))
+                .h(px(43.))
                 .border_b_1()
-                .border_color(rgb(theme.line))
-                .bg(rgb(theme.paper))
+                .border_color(theme.divider())
                 .child(
                     div()
                         .text_color(rgb(theme.muted))
@@ -530,24 +543,33 @@ impl Manager {
                         .child("默认目标"),
                 )
                 .child(
-                    div()
-                        .id("terminal-target")
-                        .cursor_pointer()
-                        .rounded(px(CONTROL_RADIUS))
-                        .bg(rgb(theme.surface))
-                        .border_1()
-                        .border_color(rgb(theme.line))
-                        .px(px(9.))
-                        .py(px(3.))
-                        .text_size(px(12.))
-                        .text_color(rgb(theme.accent))
-                        .child(format!("{}  ▾", self.target.as_deref().unwrap_or("本机")))
+                    action_button(theme, "terminal-target", "选择默认目标", false)
+                        .flex_shrink_1()
+                        .min_w_0()
+                        .px(px(12.))
+                        .h(px(29.))
+                        .gap(px(7.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(self.target.clone().unwrap_or_else(|| "本机".into())),
+                        )
+                        .child("▾")
                         .on_click(cx.listener(|v, _, _, cx| {
                             v.choosing_target = !v.choosing_target;
                             cx.notify();
                         })),
                 );
-            return root
+            let terminal = theme
+                .panel()
+                .flex_1()
+                .min_h_0()
+                .mx(px(14.))
+                .mb(px(14.))
+                .flex()
+                .flex_col()
+                .overflow_hidden()
                 .child(picker)
                 .when(self.choosing_target, |d| {
                     d.child(
@@ -555,7 +577,7 @@ impl Manager {
                             .id("main-target-options")
                             .max_h(px(132.))
                             .overflow_y_scroll()
-                            .bg(rgb(theme.surface))
+                            .bg(theme.overlay())
                             .px(px(15.))
                             .children(choices.map(|(target, label)| {
                                 div()
@@ -565,6 +587,7 @@ impl Manager {
                                     .py(px(5.))
                                     .text_size(px(12.))
                                     .hover(move |s| s.bg(rgb(theme.tint)))
+                                    .truncate()
                                     .child(label)
                                     .on_click(cx.listener(move |v, _, w, cx| {
                                         v.open_terminal(target.clone(), w, cx)
@@ -578,11 +601,13 @@ impl Manager {
                         .min_h_0()
                         .child(self.terminals[&self.target].clone()),
                 );
+            return root.child(terminal);
         }
         root.child(
             div()
-                .px(px(24.))
-                .py(px(20.))
+                .px(px(inset))
+                .pt(px(if compact { 6. } else { 11. }))
+                .pb(px(if compact { 12. } else { 20. }))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -637,59 +662,70 @@ impl Manager {
                 ),
         )
         .child(
-            div()
-                .mx(px(24.))
-                .mb(px(21.))
+            theme
+                .panel()
+                .mx(px(inset))
+                .mb(px(inset))
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .border_1()
-                .border_color(rgb(theme.line))
-                .rounded(px(CONTROL_RADIUS))
-                .bg(rgb(theme.surface))
+                .when(!self.devices.is_empty() && self.error.is_none(), |list| {
+                    list.max_h(px(DEVICE_ROW_HEIGHT * self.devices.len() as f32 + 2.))
+                })
                 .overflow_hidden()
-                .child(
-                    div()
-                        .h(px(35.))
-                        .px(px(16.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme.muted))
-                        .bg(rgb(theme.paper))
-                        .child("设备列表"),
-                )
                 .when_some(self.error.clone(), |list, e| {
                     list.child(
                         div()
+                            .flex_none()
+                            .rounded_t(px(PANEL_RADIUS - 1.))
                             .px(px(16.))
                             .py(px(8.))
-                            .bg(rgb(theme.tint))
-                            .text_size(px(12.))
-                            .child(e),
+                            .bg(alpha(theme.warning(), 0.09))
+                            .child(
+                                div()
+                                    .id("scan-error")
+                                    .overflow_y_scroll()
+                                    .max_h(px(36.))
+                                    .line_height(px(18.))
+                                    .text_size(px(12.))
+                                    .child(e),
+                            ),
                     )
                 })
                 .when(self.devices.is_empty(), |list| {
                     list.child(
                         div()
                             .flex_1()
+                            .min_h_0()
                             .flex()
                             .flex_col()
                             .items_center()
                             .justify_center()
-                            .gap(px(10.))
-                            .p(px(14.))
-                            .child(icon(Icon::Devices, 34., theme.muted))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(empty))
+                            .gap(px(if short { 5. } else { 9. }))
+                            .px(px(12.))
+                            .when(self.error.is_none(), |d| {
+                                d.child(
+                                    connection_art(if short { 100. } else { 182. })
+                                        .grayscale(theme.dark),
+                                )
+                            })
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(px(18.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(empty),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.))
                                     .text_color(rgb(theme.muted))
                                     .text_center()
-                                    .child("连接 USB 并允许调试，或使用 ADB 连接无线设备。"),
+                                    .child(if self.error.is_some() {
+                                        "请检查 ADB 服务，然后点击刷新。"
+                                    } else {
+                                        "通过 USB 连接并允许调试，或使用 ADB 无线连接。"
+                                    }),
                             ),
                     )
                 })
@@ -704,7 +740,7 @@ impl Manager {
                                     "device-list",
                                     self.devices.len(),
                                     cx.processor(move |v, range: Range<usize>, _, cx| {
-                                        range.map(|ix| v.row(&v.devices[ix], compact, cx)).collect()
+                                        range.map(|ix| v.row(ix, compact, cx)).collect()
                                     }),
                                 )
                                 .size_full()
@@ -736,7 +772,8 @@ impl Manager {
             .flex_col()
             .gap(px(16.))
             .px(px(if compact { 16. } else { 24. }))
-            .py(px(20.))
+            .pt(px(if compact { 6. } else { 11. }))
+            .pb(px(20.))
             .child(
                 div()
                     .text_size(px(25.))
@@ -744,14 +781,11 @@ impl Manager {
                     .child("关于 DroidPilot"),
             )
             .child(
-                div()
+                theme
+                    .panel()
                     .debug_selector(|| "about-version-row".into())
                     .w_full()
                     .flex_none()
-                    .rounded(px(CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .bg(rgb(theme.surface))
                     .p(px(16.))
                     .flex()
                     .flex_wrap()
@@ -780,32 +814,120 @@ impl Manager {
 
 impl Render for Manager {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.content(w.viewport_size().width < px(700.), cx)
-            .relative()
-            .child(self.toasts.clone())
+        self.content(w, cx)
+            .child(self.toasts.overlay())
+            .children(titlebar::resize_edges(w))
     }
 }
 
 #[cfg(all(test, feature = "window-tests"))]
 mod tests {
     use super::{AdbDevice, Manager};
-    use gpui::{ScrollDelta, ScrollEvent, ScrollStrategy, TestAppContext, point, px};
+    use gpui::{
+        Modifiers, ScrollDelta, ScrollEvent, ScrollStrategy, TestAppContext, VisualTestContext,
+        point, px,
+    };
+
+    fn click(ui: &mut VisualTestContext, id: &'static str) {
+        ui.update(|w, app| w.draw(app).clear(app));
+        let bounds = ui.debug_bounds(id).expect(id);
+        ui.simulate_click(bounds.center(), Modifiers::default());
+        ui.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn compact_settings_accept_changes_while_save_notice_is_visible(cx: &mut TestAppContext) {
+        use crate::{
+            Desktop,
+            style::{DEFAULT_BLUE, DEFAULT_SILVER, Palette},
+        };
+        let temp = tempfile::tempdir().unwrap();
+        cx.update(|app| {
+            crate::initialize_at(app, Default::default(), temp.path().join("prefs.json"))
+        });
+        let (_, ui) = cx.add_window_view(|_, cx| Manager::empty(cx));
+        ui.simulate_resize(gpui::size(px(500.), px(330.)));
+        click(ui, "main-settings");
+        ui.update(|w, app| w.draw(app).clear(app));
+        let apply = ui.debug_bounds("apply-accent").unwrap();
+        click(ui, "暗色");
+        assert_eq!(
+            ui.update(|_, app| Palette::get(app).primary),
+            DEFAULT_SILVER
+        );
+        ui.update(|w, app| w.draw(app).clear(app));
+        let notice = ui.debug_bounds("notice-area").unwrap();
+        assert_eq!(notice.bottom_right(), point(px(488.), px(318.)));
+        assert_eq!(ui.debug_bounds("apply-accent"), Some(apply));
+        assert!(apply.bottom() <= notice.top());
+        assert!(ui.debug_bounds("receive-folder").unwrap().bottom() <= notice.top());
+        click(ui, "accent-field");
+        ui.simulate_input("#205BD8");
+        click(ui, "apply-accent");
+        ui.update(|_, app| {
+            assert_eq!(
+                app.global::<Desktop>().preferences.accent_override(),
+                Some(DEFAULT_BLUE)
+            );
+            assert_eq!(Palette::get(app).primary, DEFAULT_BLUE);
+        });
+        click(ui, "默认");
+        assert_eq!(
+            ui.update(|_, app| Palette::get(app).primary),
+            DEFAULT_SILVER
+        );
+        click(ui, "浅色");
+        assert_eq!(ui.update(|_, app| Palette::get(app).primary), DEFAULT_BLUE);
+    }
+
+    #[gpui::test]
+    fn notices_stay_in_the_same_corner_across_pages(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        cx.update(|app| {
+            crate::initialize_at(app, Default::default(), temp.path().join("prefs.json"))
+        });
+        let (_, ui) = cx.add_window_view(|_, cx| Manager::empty(cx));
+        for (width, height) in [(960., 620.), (960., 330.), (500., 410.), (500., 330.)] {
+            ui.simulate_resize(gpui::size(px(width), px(height)));
+            click(ui, "main-settings");
+            ui.update(|w, app| w.draw(app).clear(app));
+            #[cfg(windows)]
+            {
+                let about = ui.debug_bounds("main-about").unwrap();
+                let min = ui.debug_bounds("window-min").unwrap();
+                let close = ui.debug_bounds("window-close").unwrap();
+                assert!(min.left() > about.right() && close.right() < px(width));
+            }
+            let folder = ui.debug_bounds("receive-folder").unwrap();
+            let corner = point(px(width - 12.), px(height - 12.));
+            for action in [
+                "默认",
+                "apply-accent",
+                "main-about",
+                "main-manager",
+                "main-settings",
+            ] {
+                click(ui, action);
+                ui.update(|w, app| w.draw(app).clear(app));
+                let toast = ui.debug_bounds("notice-area").unwrap();
+                assert_eq!(toast.bottom_right(), corner, "{action}");
+                assert!(toast.top() >= folder.bottom());
+            }
+            click(ui, "dismiss-notice");
+            ui.update(|w, app| w.draw(app).clear(app));
+            assert!(ui.debug_bounds("notice-area").is_none());
+            assert_eq!(ui.debug_bounds("receive-folder"), Some(folder));
+        }
+    }
 
     #[gpui::test]
     fn about_reuses_the_same_update_button_during_a_download(cx: &mut TestAppContext) {
         use crate::{Desktop, updater::Phase};
-        use gpui::Modifiers;
         let temp = tempfile::tempdir().unwrap();
         cx.update(|app| {
             crate::initialize_at(app, Default::default(), temp.path().join("prefs.json"))
         });
         let (manager, ui) = cx.add_window_view(|_, cx| Manager::empty(cx));
-        let click = |ui: &mut gpui::VisualTestContext, id| {
-            ui.update(|w, app| w.draw(app).clear(app));
-            let bounds = ui.debug_bounds(id).expect(id);
-            ui.simulate_click(bounds.center(), Modifiers::default());
-            ui.run_until_parked();
-        };
         click(ui, "main-about");
         ui.update(|w, app| {
             w.draw(app).clear(app);

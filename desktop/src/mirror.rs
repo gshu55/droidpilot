@@ -6,6 +6,7 @@ use crate::{
     show_manager,
     stream::{Session, StreamEvent},
     style::*,
+    titlebar,
     transfers::{self, Completion, Transfers},
     workspace::Tab,
 };
@@ -38,6 +39,7 @@ struct ActiveRecording {
 pub struct Mirror {
     window: WindowHandle<Mirror>,
     serial: String,
+    title: SharedString,
     focus: FocusHandle,
     rail_scroll: ScrollHandle,
     pinned: bool,
@@ -128,6 +130,10 @@ impl Mirror {
                 .window_handle()
                 .downcast::<Mirror>()
                 .expect("device window root"),
+            title: match device.model {
+                Some(model) => format!("{model} · {}", device.serial).into(),
+                None => device.serial.clone().into(),
+            },
             serial: device.serial,
             focus,
             rail_scroll: ScrollHandle::new(),
@@ -726,7 +732,7 @@ impl Mirror {
             && (self.automation.panel || self.automation.active()))
             || (matches!(tool, Tool::Pin) && self.pinned);
         let fg = if !enabled {
-            0x8c929b
+            mix(theme.ink, theme.surface, 0.55)
         } else if matches!(tool, Tool::Files | Tool::Terminal)
             || selected
             || (matches!(tool, Tool::Record) && self.recording.is_some())
@@ -736,15 +742,17 @@ impl Mirror {
             theme.ink
         };
         square_button(label, label, TOOL_SIZE)
+            .rounded_full()
             .when_some(shortcut, |b, keys| b.aria_keyshortcuts(keys))
             .tooltip(move |_, cx| hint(label.into(), shortcut, cx))
-            .when(selected, |d| d.bg(rgb(theme.tint)))
+            .when(selected, |d| d.bg(rgb(theme.tint)).shadow_sm())
             .when(matches!(tool, Tool::Pin) && !self.system_pin_menu, |b| {
                 b.aria_toggled(self.pinned.into())
             })
             .when(enabled, |b| {
                 b.cursor_pointer()
                     .hover(move |s| s.bg(rgb(theme.tint)))
+                    .active(move |s| s.bg(rgb(mix(theme.tint, theme.ink, 0.10))))
                     .map(|b| {
                         if matches!(tool, Tool::Pin) && self.system_pin_menu {
                             // Wayland's window menu uses the serial of the current mouse press.
@@ -762,7 +770,7 @@ impl Mirror {
 }
 
 impl Render for Mirror {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Palette::get(cx);
         let picture = self.picture.clone();
         let drawn = self.drawn.clone();
@@ -774,7 +782,7 @@ impl Render for Mirror {
             .min_w_0()
             .h_full()
             .overflow_hidden()
-            .bg(rgb(0x07080a))
+            .bg(rgb(0x080808))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|v, e: &MouseDownEvent, w, cx| {
@@ -859,7 +867,7 @@ impl Render for Mirror {
                             d.child(
                                 div()
                                     .text_size(px(12.))
-                                    .text_color(rgb(0xb7bfcc))
+                                    .text_color(rgb(0xbfbfbf))
                                     .child(err),
                             )
                             .child(
@@ -894,8 +902,8 @@ impl Render for Mirror {
                         .gap(px(6.))
                         .py(px(4.))
                         .px(px(7.))
-                        .rounded(px(CONTROL_RADIUS))
-                        .bg(rgb(RAIL))
+                        .rounded_full()
+                        .bg(alpha(RAIL, 0.91))
                         .text_color(rgb(WHITE))
                         .text_size(px(11.))
                         .child(dot(0xf46262))
@@ -926,7 +934,7 @@ impl Render for Mirror {
                 .w(px(24.))
                 .my(px(3.))
                 .flex_none()
-                .bg(rgb(theme.line))
+                .bg(theme.divider())
         };
         let rail = div()
             .id("tool-rail")
@@ -940,7 +948,7 @@ impl Render for Mirror {
             .track_scroll(&self.rail_scroll)
             .gap(px(1.))
             .py(px(6.))
-            .bg(rgb(theme.surface))
+            .bg(theme.frost())
             .child(self.rail_button("返回", Icon::Back, Tool::Key(4), cx))
             .child(self.rail_button("主页", Icon::Home, Tool::Key(3), cx))
             .child(self.rail_button("最近任务", Icon::Recent, Tool::Key(187), cx))
@@ -1006,13 +1014,17 @@ impl Render for Mirror {
             .w(px(RAIL_WIDTH))
             .h_full()
             .flex_none()
+            .bg(rgb(theme.paper))
             .child(rail)
             .child(tool_scrollbar(&self.rail_scroll, theme));
+        let inset = titlebar::mirror_inset(w);
         div()
             .id("mirror-drop")
             .relative()
             .size_full()
             .flex()
+            .flex_col()
+            .bg(rgb(theme.paper))
             .drag_over::<ExternalPaths>(move |s, _, _, _| {
                 s.border_2().border_color(rgb(theme.accent))
             })
@@ -1031,9 +1043,41 @@ impl Render for Mirror {
             .font_family(typeface())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::keyboard))
-            .child(stage)
-            .child(rail)
-            .when(!self.automation.panel, |d| d.child(self.toasts.clone()))
+            .when(titlebar::mirror_height(w) > px(0.), |root| {
+                let title = self.title.clone();
+                root.child(
+                    titlebar::bar(titlebar::MIRROR_HEIGHT, 10., w, cx)
+                        .bg(theme.frost())
+                        .text_color(rgb(theme.ink))
+                        .child(icon(Icon::Phone, 16., theme.muted))
+                        .child(
+                            div()
+                                .id("mirror-title")
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .px(px(7.))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title.clone())
+                                .tooltip(move |_, cx| hint(title.clone(), None, cx)),
+                        )
+                        .children(titlebar::controls(w, theme)),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .pl(inset.width)
+                    .pb(inset.height)
+                    .child(stage)
+                    .child(rail),
+            )
+            // Leave the tool rail and automation actions accessible even during a notice.
+            .child(self.toasts.overlay().pr(px(RAIL_WIDTH)).pb(px(40.)))
+            .children(titlebar::resize_edges(w))
     }
 }
 
@@ -1088,12 +1132,14 @@ fn fit_window((w, h): (u16, u16), window: &mut Window, cx: &App) {
         let extent = viewport.width.max(viewport.height);
         size(extent, extent)
     };
-    let width = (f32::from(available.width) - RAIL_WIDTH).max(1.);
-    let height = f32::from(available.height).max(1.);
+    let inset = titlebar::mirror_inset(window);
+    let width = (f32::from(available.width - inset.width) - RAIL_WIDTH).max(1.);
+    let title = titlebar::mirror_height(window);
+    let height = f32::from(available.height - title - inset.height).max(1.);
     let scale = (width / f32::from(w)).min(height / f32::from(h)).min(1.);
     window.resize(size(
-        px((f32::from(w) * scale).round() + RAIL_WIDTH),
-        px((f32::from(h) * scale).round()),
+        px((f32::from(w) * scale).round() + RAIL_WIDTH) + inset.width,
+        px((f32::from(h) * scale).round()) + title + inset.height,
     ));
 }
 

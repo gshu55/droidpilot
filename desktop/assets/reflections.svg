@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="480" viewBox="0 0 1480 960">
+  <defs>
+    <radialGradient id="sky">
+      <stop stop-color="#56cfff" stop-opacity=".40"/>
+      <stop offset="1" stop-color="#80baff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="iris">
+      <stop stop-color="#a59bff" stop-opacity=".52"/>
+      <stop offset="1" stop-color="#959aff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="horizon" x1="0" y1="1" x2=".8" y2=".3">
+      <stop stop-color="#74b7ff" stop-opacity=".42"/>
+      <stop offset=".52" stop-color="#79eaff" stop-opacity=".22"/>
+      <stop offset=".85" stop-color="#ecffff" stop-opacity=".38"/>
+      <stop offset="1" stop-color="#95cfff" stop-opacity=".12"/>
+    </linearGradient>
+    <linearGradient id="swell" x1=".1" y1=".25" x2=".78" y2=".96">
+      <stop stop-color="#72dfff" stop-opacity="0"/>
+      <stop offset=".42" stop-color="#23bfff" stop-opacity=".21"/>
+      <stop offset=".66" stop-color="#477fff" stop-opacity=".48"/>
+      <stop offset=".92" stop-color="#6974ff" stop-opacity=".30"/>
+      <stop offset="1" stop-color="#bfacff" stop-opacity=".38"/>
+    </linearGradient>
+    <linearGradient id="foam" x1=".2" y1="1" x2="1" y2=".25">
+      <stop stop-color="#fff" stop-opacity="0"/>
+      <stop offset=".5" stop-color="#d7ffff" stop-opacity=".72"/>
+      <stop offset=".76" stop-color="#9bebff" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ripple" x1="0" y1=".55" x2="1" y2=".85">
+      <stop stop-color="#87e9ff" stop-opacity=".52"/>
+      <stop offset=".38" stop-color="#a4bfff" stop-opacity=".16"/>
+      <stop offset=".74" stop-color="#fff" stop-opacity=".38"/>
+      <stop offset="1" stop-color="#f2e6ff" stop-opacity=".07"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="40" cy="185" rx="870" ry="650" fill="url(#sky)"/>
+  <ellipse cx="1400" cy="450" rx="835" ry="830" fill="url(#iris)"/>
+  <path d="M0 650C415 665 670 948 1100 658C1240 563 1325 338 1480 175V960H0Z" fill="url(#horizon)"/>
+  <path d="M0 876C420 684 812 992 1168 538C1315 348 1312 144 1480 66V960H0Z" fill="url(#swell)"/>
+  <path d="M205 960C880 633 1042 952 1340 268Q1405 121 1480 66C1312 144 1315 348 1168 538C812 992 420 684 0 876V960Z" fill="url(#foam)"/>
+  <path d="M0 876C420 684 812 992 1168 538C1315 348 1312 144 1480 66" fill="none" stroke="url(#foam)" stroke-width="2"/>
+  <path d="M0 742C358 699 445 1010 1055 835C1240 782 1390 605 1480 425V960H0Z" fill="url(#ripple)"/>
+</svg>

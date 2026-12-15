@@ -17,6 +17,7 @@ pub struct Preferences {
     pub computer: PathBuf,
     pub mode: crate::style::Mode,
     pub accent: u32,
+    fixed_accent: bool,
     devices: HashMap<String, String>,
 }
 
@@ -28,12 +29,23 @@ impl Default for Preferences {
                 .unwrap_or_else(std::env::temp_dir),
             mode: Default::default(),
             accent: crate::style::DEFAULT_BLUE,
+            fixed_accent: false,
             devices: HashMap::new(),
         }
     }
 }
 
 impl Preferences {
+    pub fn accent_override(&self) -> Option<u32> {
+        // Older files always stored a number, even for the default preset.
+        (self.fixed_accent || self.accent != crate::style::DEFAULT_BLUE).then_some(self.accent)
+    }
+
+    pub fn set_accent(&mut self, accent: Option<u32>) {
+        self.fixed_accent = accent.is_some();
+        self.accent = accent.unwrap_or(crate::style::DEFAULT_BLUE);
+    }
+
     pub fn file() -> PathBuf {
         dirs::config_dir()
             .unwrap_or_else(std::env::temp_dir)
@@ -422,6 +434,27 @@ mod tests {
             "plain path text must stay text"
         );
     }
+    #[test]
+    fn legacy_preset_and_explicit_blue_survive_reopening() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("settings.json");
+        for (legacy, expected) in [
+            (DEFAULT_BLUE, None),
+            (0, Some(0)),
+            (0x6352b9, Some(0x6352b9)),
+        ] {
+            fs::write(&file, format!(r#"{{"accent":{legacy}}}"#)).unwrap();
+            let mut prefs = Preferences::load(&file).unwrap();
+            assert_eq!(prefs.accent_override(), expected);
+            for choice in [Some(DEFAULT_BLUE), None] {
+                prefs.set_accent(choice);
+                prefs.save(&file).unwrap();
+                prefs = Preferences::load(&file).unwrap();
+                assert_eq!(prefs.accent_override(), choice);
+            }
+        }
+    }
+
     #[test]
     fn preferences_reopen_per_serial_and_migrate_missing_appearance() {
         let temp = tempfile::tempdir().unwrap();

@@ -1,9 +1,9 @@
-use crate::style::{CONTROL_RADIUS, Icon, Palette, button, square_button, typeface};
+use crate::style::{Icon, PANEL_RADIUS, Palette, button, square_button, typeface};
 use gpui::{prelude::*, *};
 use std::time::Duration;
 
 /// One instance per window, shared with its child views.
-#[derive(Clone, IntoElement)]
+#[derive(Clone)]
 pub struct Toasts(Entity<ToastView>);
 
 #[derive(Default)]
@@ -15,6 +15,16 @@ struct ToastView {
 impl Toasts {
     pub fn new(cx: &mut App) -> Self {
         Self(cx.new(|_| ToastView::default()))
+    }
+
+    /// Mount once per window, outside the current page and any scrollable content.
+    pub fn overlay(&self) -> Div {
+        div()
+            .absolute()
+            .bottom(px(12.))
+            .right(px(12.))
+            .left(px(12.))
+            .child(self.0.clone())
     }
 
     pub fn show(&self, message: impl Into<SharedString>, cx: &mut App) {
@@ -37,37 +47,28 @@ impl Toasts {
     }
 }
 
-impl RenderOnce for Toasts {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.0
-    }
-}
-
 impl Render for ToastView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Palette::get(cx);
         div()
-            .absolute()
-            .bottom(px(12.))
-            .right(px(12.))
-            .left(px(12.))
             .flex()
             .justify_end()
             .when_some(self.message.clone(), |layer, message| {
                 layer.child(
                     gpui_base::Toast::new("notice")
+                        .debug_selector(|| "notice-area".into())
                         .occlude()
                         .flex()
                         .items_center()
                         .gap(px(9.))
                         .max_w(px(360.))
                         .min_w_0()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .bg(rgb(theme.surface))
+                        .px(px(13.))
+                        .py(px(8.))
+                        .bg(theme.overlay())
                         .border_1()
-                        .border_color(rgb(theme.line))
-                        .rounded(px(CONTROL_RADIUS))
+                        .border_color(theme.rim())
+                        .rounded(px(PANEL_RADIUS))
                         .shadow_md()
                         .font_family(typeface())
                         .text_size(px(12.))
@@ -75,6 +76,7 @@ impl Render for ToastView {
                         .child(div().min_w_0().child(message))
                         .child(
                             square_button("dismiss-notice", "关闭提示", 23.)
+                                .debug_selector(|| "dismiss-notice".into())
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(rgb(theme.tint)))
                                 .child(crate::style::icon(Icon::Close, 13., theme.muted))
@@ -185,10 +187,10 @@ impl Render for Confirmation {
                     .flex_col()
                     .gap(px(12.))
                     .p(px(18.))
-                    .rounded(px(CONTROL_RADIUS))
-                    .bg(rgb(theme.surface))
+                    .rounded(px(PANEL_RADIUS))
+                    .bg(theme.overlay())
                     .border_1()
-                    .border_color(rgb(theme.line))
+                    .border_color(theme.rim())
                     .shadow_lg()
                     .text_color(rgb(theme.ink))
                     .child(
@@ -219,8 +221,6 @@ impl Render for Confirmation {
                                 glyph,
                                 self.selected == i,
                             )
-                            .role(Role::Button)
-                            .aria_label(action.label().clone())
                             .on_click(cx.listener(
                                 move |_, _, _, cx| {
                                     cx.stop_propagation();

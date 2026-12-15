@@ -785,24 +785,9 @@ mod tests {
 }
 
 fn chip(p: Palette, id: &'static str, label: &'static str, primary: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
+    action_button(p, id, label, primary)
         .h(px(29.))
         .px(px(9.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .border_1()
-        .rounded(px(CONTROL_RADIUS))
-        .border_color(rgb(if primary { p.primary } else { p.line }))
-        .bg(rgb(if primary { p.primary } else { p.surface }))
-        .text_color(rgb(if primary { p.on_primary } else { p.ink }))
-        .text_size(px(12.))
-        .cursor_pointer()
-        .hover(move |s| s.bg(rgb(if primary { p.accent } else { p.tint })))
         .child(label)
 }
 
@@ -851,9 +836,9 @@ impl Mirror {
             .gap(px(4.))
             .px(px(6.))
             .py(px(3.))
-            .bg(rgb(p.surface))
+            .bg(p.overlay())
             .border_b_1()
-            .border_color(rgb(p.line))
+            .border_color(p.divider())
             .text_size(px(11.))
             .text_color(rgb(p.accent))
             .child(div().flex_1().min_w_0().truncate().child(label))
@@ -922,9 +907,9 @@ impl Mirror {
                     .gap(px(7.))
                     .px(px(9.))
                     .py(px(5.))
-                    .bg(rgb(p.surface))
+                    .bg(p.frost())
                     .border_b_1()
-                    .border_color(rgb(p.line))
+                    .border_color(p.divider())
                     .child(icon(Icon::Automation, 18., p.accent))
                     .child(
                         div()
@@ -950,9 +935,7 @@ impl Mirror {
                     ),
             );
         if ui.busy {
-            return panel
-                .child(div().p(px(12.)).child("正在读写方案…"))
-                .child(self.toasts.clone());
+            return panel.child(div().p(px(12.)).child("正在读写方案…"));
         }
         let mut body = div()
             .id("automation-body")
@@ -1160,24 +1143,16 @@ impl Mirror {
                     })),
             );
         }
-        let content = div()
-            .relative()
-            .min_h_0()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .child(body)
-            .child(self.toasts.clone());
-        panel.child(content).when(editing, |d| {
+        panel.child(body).when(editing, |d| {
             let has_steps = !ui.script.steps.is_empty();
             d.child(
                 row()
                     .flex_none()
                     .px(px(9.))
                     .py(px(5.))
-                    .bg(rgb(p.surface))
+                    .bg(p.frost())
                     .border_t_1()
-                    .border_color(rgb(p.line))
+                    .border_color(p.divider())
                     .child(
                         chip(p, "automation-run", "执行", true)
                             .when(!has_steps || self.picture.is_none(), |b| b.opacity(0.45))

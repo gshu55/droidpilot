@@ -152,7 +152,7 @@ fn click_home(handle: WindowHandle<Mirror>, in_video: bool, cx: &mut AsyncApp) -
         } else {
             point(
                 win.viewport_size().width - px(crate::style::RAIL_WIDTH * 0.5),
-                px(70.),
+                crate::titlebar::mirror_height(win) + px(70.),
             )
         }
     })?;
@@ -236,7 +236,11 @@ async fn scenario(devices: [AdbDevice; 2], cx: &mut AsyncApp) -> gpui::Result<()
         cx.update_window(a.into(), |_, win, cx| {
             win.draw(cx).clear(cx);
             let x = win.viewport_size().width - px(crate::style::RAIL_WIDTH * 0.5);
-            move_pointer(win, point(x, px(142.)), cx);
+            move_pointer(
+                win,
+                point(x, crate::titlebar::mirror_height(win) + px(142.)),
+                cx,
+            );
         })?;
         cx.background_executor()
             .timer(Duration::from_millis(800))
@@ -475,9 +479,10 @@ async fn check_device_displays(
             save_preview(handle, &format!("window-{i}-{label}.png"), cx)?;
             handle.update(cx, |view, window, _| {
                 let viewport = window.viewport_size();
+                let title = crate::titlebar::mirror_height(window);
                 let available = gpui::size(
                     viewport.width - px(crate::style::RAIL_WIDTH),
-                    viewport.height,
+                    viewport.height - title,
                 );
                 let rect = view.drawn.borrow().as_ref().unwrap().bounds;
                 println!(
@@ -501,7 +506,7 @@ async fn check_device_displays(
                         && gap.height >= -px(1.)
                         && gap.width.min(gap.height) <= px(1.)
                         && (rect.left() - gap.width * 0.5).abs() <= px(1.)
-                        && (rect.top() - gap.height * 0.5).abs() <= px(1.)
+                        && (rect.top() - title - gap.height * 0.5).abs() <= px(1.)
                         && (rect.size.width - rect.size.height * (f32::from(w) / f32::from(h)))
                             .abs()
                             <= px(1.),
@@ -538,9 +543,38 @@ async fn check_device_displays(
 mod gestures;
 use gestures::gesture_windows;
 
+// Developers can isolate shell input while using the PC. The dedicated Windows
+// runner keeps its normal desktop so the real Explorer tray can be exercised.
+fn use_test_desktop() {
+    use std::ptr::null;
+    use windows_sys::Win32::{
+        Foundation::GENERIC_ALL,
+        System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop},
+    };
+    if std::env::var_os("DROIDPILOT_TEST_PRIVATE_DESKTOP").is_none() {
+        return;
+    }
+    let name: Vec<_> = format!("DroidPilotTests-{}\0", std::process::id())
+        .encode_utf16()
+        .collect();
+    // The test owns the desktop handle until process exit. Never switch the
+    // interactive desktop; only associate this thread before creating windows.
+    unsafe {
+        let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, GENERIC_ALL, null());
+        assert!(!desktop.is_null(), "{}", io::Error::last_os_error());
+        assert_ne!(
+            SetThreadDesktop(desktop),
+            0,
+            "{}",
+            io::Error::last_os_error()
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires an interactive Windows desktop and PowerShell"]
 fn native_terminal_colors() {
+    use_test_desktop();
     let (send, recv) = std::sync::mpsc::channel();
     gpui_platform::application()
         .with_quit_mode(QuitMode::Explicit)
@@ -629,6 +663,7 @@ function global:prompt { 'PS DroidPilot> ' }
 #[test]
 #[ignore = "requires an interactive Windows desktop with a system tray"]
 fn native_pin_and_tray_restore() {
+    use_test_desktop();
     let (send, recv) = std::sync::mpsc::channel();
     gpui_platform::application()
         .with_quit_mode(QuitMode::Explicit)
@@ -660,6 +695,60 @@ fn native_pin_and_tray_restore() {
     }
 }
 
+// Dispatch outside handle.update so the platform can re-enter GPUI for the hit test.
+fn check_caption(
+    manager: WindowHandle<crate::Manager>,
+    from_right: f32,
+    expected: u32,
+    click: bool,
+    cx: &mut AsyncApp,
+) -> gpui::Result<()> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::ClientToScreen,
+        UI::WindowsAndMessaging::{
+            PostMessageW, SendMessageW, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+        },
+    };
+    let (hwnd, mut pos) = cx.update_window(manager.into(), |_, w, cx| {
+        let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(w).unwrap().as_raw()
+        else {
+            unreachable!()
+        };
+        w.draw(cx).clear(cx);
+        let position = point(w.viewport_size().width - px(from_right), px(32.));
+        move_pointer(w, position, cx);
+        let screen = position * w.scale_factor();
+        (
+            raw.hwnd.get() as _,
+            POINT {
+                x: f32::from(screen.x) as i32,
+                y: f32::from(screen.y) as i32,
+            },
+        )
+    })?;
+    ensure(
+        unsafe { ClientToScreen(hwnd, &mut pos) } != 0,
+        "titlebar coordinate conversion failed",
+    )?;
+    let coord = ((pos.y as u16 as isize) << 16) | pos.x as u16 as isize;
+    let hit = unsafe { SendMessageW(hwnd, WM_NCHITTEST, 0, coord) } as u32;
+    ensure(
+        hit == expected,
+        &format!("titlebar hit at {from_right} from right returned {hit} instead of {expected}"),
+    )?;
+    if click {
+        for event in [WM_NCLBUTTONDOWN, WM_NCLBUTTONUP] {
+            ensure(
+                unsafe { PostMessageW(hwnd, event, hit as usize, coord) } != 0,
+                "failed to post caption click",
+            )?;
+        }
+    }
+    Ok(())
+}
+
 async fn check_pin_and_tray(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::Result<()> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -679,6 +768,32 @@ async fn check_pin_and_tray(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::
         })?
     };
     let manager = cx.update(|app| app.global::<Desktop>().manager.unwrap());
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON,
+    };
+    tick(cx).await;
+    let width = manager.update(cx, |_, w, _| f32::from(w.viewport_size().width))?;
+    let right = if width < 700. { 37. } else { 45. };
+    check_caption(manager, width - 30., HTCAPTION, false, cx)?;
+    check_caption(manager, width * 0.5, HTCLIENT, false, cx)?;
+    for maximized in [true, false] {
+        let right = manager.update(cx, |_, w, _| {
+            if w.viewport_size().width < px(700.) {
+                37.
+            } else {
+                45.
+            }
+        })?;
+        check_caption(manager, right + 36., HTMAXBUTTON, true, cx)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while manager.update(cx, |_, w, _| w.is_maximized())? != maximized {
+            ensure(
+                Instant::now() < deadline,
+                "maximize/restore did not change window state",
+            )?;
+            tick(cx).await;
+        }
+    }
     if std::env::var_os("DROIDPILOT_PREVIEW_DIR").is_some() {
         let deadline = Instant::now() + Duration::from_secs(5);
         while manager.read_with(cx, |m, _| m.devices.is_empty())? && Instant::now() < deadline {
@@ -733,17 +848,30 @@ async fn check_pin_and_tray(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::
         type_text(command, w, cx);
         w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
     };
+    let ready = temp.join("ready.txt");
     cx.update_window(manager.into(), |_, w, cx| {
-        enter(w, cx, "$DroidPilotTrayTest = 'session-preserved'")
+        let file = ready.display().to_string().replace('\'', "''");
+        let command = format!(
+            "$DroidPilotTrayTest = 'session-preserved'; [IO.File]::WriteAllText('{file}',$DroidPilotTrayTest)"
+        );
+        enter(w, cx, &command)
     })?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::fs::read_to_string(&ready).as_deref().ok() != Some("session-preserved") {
+        ensure(
+            Instant::now() < deadline,
+            "shell did not accept input before minimizing",
+        )?;
+        tick(cx).await;
+    }
     let native_manager = manager.update(cx, |_, w, _| {
         let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(w).unwrap().as_raw()
         else {
             unreachable!()
         };
-        w.minimize_window();
         raw.hwnd.get()
     })?;
+    check_caption(manager, right + 72., HTMINBUTTON, true, cx)?;
     let deadline = Instant::now() + Duration::from_secs(8);
     while unsafe { IsIconic(native_manager as _) } == 0 {
         ensure(Instant::now() < deadline, "manager did not minimize")?;
@@ -764,7 +892,7 @@ async fn check_pin_and_tray(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::
         }),
         "second launch opened another manager or changed device windows",
     )?;
-    close_from_titlebar(manager.into(), cx)?;
+    check_caption(manager, right, HTCLOSE, true, cx)?;
     let deadline = Instant::now() + Duration::from_secs(8);
     while !cx.update(|app| app.global::<Desktop>().hidden_manager.is_some()) {
         ensure(
@@ -851,6 +979,9 @@ async fn check_pin_and_tray(temp: &std::path::Path, cx: &mut AsyncApp) -> gpui::
     })?;
     let deadline = Instant::now() + Duration::from_secs(10);
     while std::fs::read_to_string(&path).as_deref().ok() != Some("session-preserved") {
+        if Instant::now() >= deadline {
+            save_preview(restored, "restored-terminal-failure.png", cx)?;
+        }
         ensure(
             Instant::now() < deadline,
             "restored terminal lost its shell state or keyboard focus",
@@ -920,7 +1051,7 @@ fn click_rail(handle: WindowHandle<Mirror>, y: f32, cx: &mut AsyncApp) -> gpui::
     let pos = handle.update(cx, |_, win, _| {
         point(
             win.viewport_size().width - px(crate::style::RAIL_WIDTH * 0.5),
-            px(y),
+            crate::titlebar::mirror_height(win) + px(y),
         )
     })?;
     click_at(handle, pos, cx)
@@ -1224,7 +1355,11 @@ async fn device_controls(
         .timer(Duration::from_millis(700))
         .await;
     save_preview(a, "recording-rotated.png", cx)?;
-    click_at(a, point(px(65.), px(20.)), cx)?; // Stop in the overlay while landscape rail is short
+    click_at(
+        a,
+        point(px(65.), px(crate::titlebar::MIRROR_HEIGHT + 20.)),
+        cx,
+    )?; // Stop in the overlay while landscape rail is short
     let start = Instant::now();
     while a.read_with(cx, |v, _| v.recording.is_some())? {
         ensure(
@@ -1533,10 +1668,38 @@ async fn file_and_terminal_windows(
     dir.remove(true).map_err(map)?;
     manager.update(cx, |_, w, _| w.activate_window())?;
     tick(cx).await;
-    let header_center = manager.update(cx, |_, w, _| w.viewport_size().width * 0.5)?;
-    click_at(manager, point(header_center + px(117.), px(28.)), cx)?; // Settings
+    let viewport = manager.update(cx, |_, w, _| w.viewport_size())?;
+    let width = viewport.width;
+    let narrow = width < px(660.);
+    let header_center = if narrow {
+        (width * 0.5 - px(5.5)).min(width - px(292.))
+    } else {
+        width * 0.5
+    };
+    let compact = width < px(700.);
+    let inset = if compact { 35. } else { 43. };
+    let header = if compact { 62. } else { 72. };
+    let heading = if viewport.height < px(400.) {
+        0.
+    } else if compact {
+        62.
+    } else {
+        67.
+    };
+    let row_height = if viewport.height < px(490.) { 48. } else { 64. };
+    let setting = |from_right: f32, row: f32| {
+        point(
+            width - px(inset + from_right),
+            px(header + heading + (row + 0.5) * row_height),
+        )
+    };
+    click_at(
+        manager,
+        point(header_center + px(if narrow { 40. } else { 60. }), px(32.)),
+        cx,
+    )?; // Settings
     tick(cx).await;
-    click_at(manager, point(px(174.), px(193.)), cx)?; // Light
+    click_at(manager, setting(115., 0.), cx)?; // Light
     tick(cx).await;
     if cx.update(|cx| cx.global::<Desktop>().preferences.mode != Mode::Light) {
         save_preview(manager, "settings-control-failure.png", cx)?;
@@ -1548,26 +1711,26 @@ async fn file_and_terminal_windows(
         .await;
     save_preview(tools, "files-light.png", cx)?;
     save_preview(manager, "settings-light.png", cx)?;
-    click_at(manager, point(px(85.), px(193.)), cx)?; // Follow system again
+    click_at(manager, setting(200., 0.), cx)?; // Follow system again
     ensure(
         cx.update(|cx| cx.global::<Desktop>().preferences.mode == Mode::System),
         "system mode control did not apply",
     )?;
-    click_at(manager, point(px(255.), px(193.)), cx)?; // Dark
+    click_at(manager, setting(40., 0.), cx)?; // Dark
     tick(cx).await;
-    click_at(manager, point(px(122.), px(299.)), cx)?; // Indigo preset
+    click_at(manager, setting(95., 1.), cx)?; // Indigo preset
     ensure(
         cx.update(|cx| cx.global::<Desktop>().preferences.accent == 0x6352b9),
         "preset did not apply",
     )?;
-    click_at(manager, point(px(172.), px(340.)), cx)?; // Custom hex field
+    click_at(manager, setting(145., 2.), cx)?; // Custom hex field
     tick(cx).await;
     cx.update_window(manager.into(), |_, w, cx| {
         w.dispatch_keystroke(Keystroke::parse("ctrl-a").unwrap(), cx);
         type_text("#316ABA", w, cx);
     })?;
     tick(cx).await;
-    click_at(manager, point(px(260.), px(340.)), cx)?; // Apply
+    click_at(manager, setting(38., 2.), cx)?; // Apply
     let saved = cx
         .update(|cx| Preferences::load(&cx.global::<Desktop>().preferences_file))
         .map_err(map)?;
@@ -1581,7 +1744,7 @@ async fn file_and_terminal_windows(
     tick(cx).await;
     save_preview(manager, "settings-dark.png", cx)?;
     save_preview(tools, "files-dark.png", cx)?;
-    click_at(manager, point(header_center + px(48.), px(28.)), cx)?; // Terminal defaults to the PC
+    click_at(manager, point(header_center - px(24.), px(32.)), cx)?; // Terminal defaults to the PC
     probe_terminal(manager, &pc.path().join("local.txt"), None, cx).await?;
     manager.update(cx, |v, w, cx| v.open_terminal(Some(b.into()), w, cx))?;
     probe_terminal(manager, &pc.path().join("main.txt"), Some(b), cx).await?;

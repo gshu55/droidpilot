@@ -14,6 +14,7 @@ mod storage;
 mod stream;
 mod style;
 mod terminal;
+mod titlebar;
 mod transfers;
 mod tray;
 mod updater;
@@ -123,7 +124,11 @@ fn initialize_at(
     let preference_error = prefs.as_ref().err().cloned();
     let preferences = prefs.unwrap_or_default();
     cx.set_window_appearance(preferences.mode.appearance());
-    let palette = style::Palette::new(preferences.mode, preferences.accent, cx.window_appearance());
+    let palette = style::Palette::new(
+        preferences.mode,
+        preferences.accent_override(),
+        cx.window_appearance(),
+    );
     palette.apply_input_colors(cx);
     let directory_updates = cx.new(|_| transfers::DirectoryUpdates);
     let script_library = cx.new(|_| mirror::ScriptLibrary::default());
@@ -200,6 +205,7 @@ fn open_tools(serial: &str, tab: Tab, parent: &Window, cx: &mut App) -> gpui::Re
         bounds,
         size(px(650.), px(410.)),
     );
+    options.window_background = style::WINDOW_MATERIAL;
     options.display_id = display.map(|d| d.id());
     let handle = cx.open_window(options, |w, cx| {
         style::watch_appearance(w, cx);
@@ -217,8 +223,11 @@ fn window_options(title: String, bounds: Bounds<Pixels>, min: Size<Pixels>) -> W
         window_min_size: Some(min),
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
-            ..Default::default()
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(14.), px(24.))),
         }),
+        app_owns_titlebar_drag: true,
+        window_decorations: Some(WindowDecorations::Client),
         app_id: Some("com.gs.droidpilot".into()),
         ..Default::default()
     }
@@ -277,6 +286,7 @@ fn show_manager(cx: &mut App) -> gpui::Result<()> {
             px(330.).min(available.height),
         ),
     );
+    options.window_background = style::WINDOW_MATERIAL;
     options.display_id = display_id;
     if let Some((_, old_bounds, _)) = &hidden
         && previous_display.is_some()
@@ -356,6 +366,9 @@ fn open_device(device: AdbDevice, parent: &Window, cx: &mut App) -> gpui::Result
             .max(area.top());
     }
     let mut options = window_options(title, bounds, min);
+    if let Some(bar) = &mut options.titlebar {
+        bar.traffic_light_position = Some(point(px(12.), px(15.)));
+    }
     options.display_id = display.map(|d| d.id());
     let handle = cx.open_window(options, |window, cx| {
         style::watch_appearance(window, cx);
@@ -371,7 +384,7 @@ fn save_preferences(prefs: Preferences, cx: &mut App) -> Result<(), String> {
     if app.preferences.mode != prefs.mode {
         cx.set_window_appearance(prefs.mode.appearance());
     }
-    let palette = style::Palette::new(prefs.mode, prefs.accent, cx.window_appearance());
+    let palette = style::Palette::new(prefs.mode, prefs.accent_override(), cx.window_appearance());
     let app = cx.global_mut::<Desktop>();
     let changed = app.palette != palette;
     app.preferences = prefs;

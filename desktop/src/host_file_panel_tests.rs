@@ -206,6 +206,13 @@ fn host_file_panel(cx: &mut TestAppContext) {
     ui.simulate_keystrokes("tab enter");
     assert!(!left.join("带 空格.txt").exists());
     assert!(panel.read_with(ui, |v, app| v.toasts.message(app).is_some()));
+    ui.update(|w, app| w.draw(app).clear(app));
+    let notice = ui.debug_bounds("notice-area").unwrap();
+    assert!(notice.bottom() <= ui.debug_bounds("to-pc").unwrap().top());
+    click(ui, "传输记录");
+    ui.update(|w, app| w.draw(app).clear(app));
+    assert_eq!(ui.debug_bounds("notice-area"), Some(notice));
+    click(ui, "文件管理");
     click(ui, "android-entry-0");
     click(ui, "to-pc");
     assert_eq!(fs::read(left.join("带 空格.txt")).unwrap(), b"payload");

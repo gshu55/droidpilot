@@ -4,6 +4,7 @@ use crate::{
     storage::{Entry, Location, computer_volumes},
     style::*,
     terminal::Terminal,
+    titlebar,
     transfers::{self, ApkChoice, Completion, State, Transfers},
 };
 use droidpilot_device::{AdbDevice, list_devices};
@@ -18,6 +19,9 @@ mod window_tests;
 #[cfg(all(test, feature = "window-tests"))]
 #[path = "host_file_panel_tests.rs"]
 mod host_file_panel_tests;
+
+const FILES_INSET: f32 = 14.;
+const FILE_ACTION_HEIGHT: f32 = 35.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -616,30 +620,7 @@ impl DeviceTools {
         glyph: Icon,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let theme = Palette::get(cx);
-        let selected = self.tab == tab;
-        let color = if selected { theme.accent } else { theme.muted };
-        div()
-            .id(label)
-            .flex()
-            .flex_none()
-            .h_full()
-            .items_center()
-            .gap(px(6.))
-            .px(px(11.))
-            .border_b_2()
-            .border_color(rgb(if selected {
-                theme.accent
-            } else {
-                theme.surface
-            }))
-            .text_size(px(13.))
-            .text_color(rgb(color))
-            .font_weight(FontWeight::SEMIBOLD)
-            .hover(move |s| s.bg(rgb(theme.tint)))
-            .cursor_pointer()
-            .child(icon(glyph, 16., color))
-            .child(label)
+        segment(Palette::get(cx), label, label, glyph, self.tab == tab)
             .on_click(cx.listener(move |v, _, w, cx| v.select_tab(tab, w, cx)))
     }
 
@@ -670,7 +651,7 @@ impl DeviceTools {
                             .gap(px(9.))
                             .h(px(33.))
                             .px(px(12.))
-                            .bg(rgb(if selected { theme.tint } else { theme.surface }))
+                            .when(selected, |row| row.bg(rgb(theme.tint)))
                             .child(icon(
                                 if volumes {
                                     Icon::Drive
@@ -702,7 +683,9 @@ impl DeviceTools {
                         };
                         Some(
                             row.cursor_pointer()
-                                .when(!selected, |d| d.hover(move |s| s.bg(rgb(theme.paper))))
+                                .when(!selected, |d| {
+                                    d.hover(move |s| s.bg(alpha(theme.ink, 0.06)))
+                                })
                                 .child(
                                     div()
                                         .flex_1()
@@ -764,7 +747,8 @@ impl DeviceTools {
             .as_ref()
             .map(|entry| entry.location.clone())
             .zip(destination.clone());
-        div()
+        theme
+            .panel()
             .track_focus(&pane.focus)
             .on_mouse_down(
                 MouseButton::Left,
@@ -798,10 +782,6 @@ impl DeviceTools {
             .h_full()
             .flex()
             .flex_col()
-            .bg(rgb(theme.surface))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .rounded(px(CONTROL_RADIUS))
             .overflow_hidden()
             .child(
                 div()
@@ -852,9 +832,9 @@ impl DeviceTools {
                     .items_center()
                     .px(px(9.))
                     .gap(px(7.))
-                    .bg(rgb(theme.paper))
+                    .bg(alpha(theme.ink, 0.045))
                     .border_y_1()
-                    .border_color(rgb(theme.line))
+                    .border_color(theme.divider())
                     .child(
                         square_button(if local { "up-pc" } else { "up-phone" }, "上一级目录", 25.)
                             .child(icon(
@@ -914,13 +894,12 @@ impl DeviceTools {
                                     }
                                 })),
                         )
-                    })
-                    .when(!local, |d| d.child(self.toasts.clone())),
+                    }),
             )
             .child(
                 div()
                     .flex_none()
-                    .h(px(35.))
+                    .h(px(FILE_ACTION_HEIGHT))
                     .flex()
                     .items_center()
                     .px(px(7.))
@@ -1021,7 +1000,7 @@ impl DeviceTools {
             .flex_col()
             .size_full()
             .gap(px(10.))
-            .p(px(14.))
+            .p(px(FILES_INSET))
             .child(
                 div()
                     .flex_none()
@@ -1097,7 +1076,7 @@ impl DeviceTools {
             .overflow_y_scroll()
             .px(px(10.))
             .py(px(6.))
-            .bg(rgb(theme.surface))
+            .bg(theme.overlay())
             .border_t_1()
             .border_color(rgb(theme.line))
             .child(
@@ -1305,11 +1284,15 @@ impl DeviceTools {
                     })
             })
             .collect::<Vec<_>>();
-        div()
-            .size_full()
+        theme
+            .panel()
+            .flex_1()
+            .min_h_0()
+            .mx(px(14.))
+            .my(px(10.))
             .flex()
             .flex_col()
-            .bg(rgb(theme.surface))
+            .overflow_hidden()
             .child(
                 div()
                     .flex_none()
@@ -1406,16 +1389,13 @@ impl DeviceTools {
 }
 
 fn settings_row(theme: Palette, label: &str, value: String, glyph: Icon) -> Div {
-    div()
+    theme
+        .panel()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(10.))
         .p(px(14.))
-        .rounded(px(CONTROL_RADIUS))
-        .border_1()
-        .border_color(rgb(theme.line))
-        .bg(rgb(theme.surface))
         .child(icon(glyph, 21., theme.accent))
         .child(
             div()
@@ -1475,12 +1455,20 @@ fn bytes_label(bytes: u64) -> String {
 }
 
 impl Render for DeviceTools {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Palette::get(cx);
         let body = match self.tab {
             Tab::Files => self.files(cx).into_any_element(),
             Tab::Activity => self.activity(cx).into_any_element(),
-            Tab::Terminal => self.terminal.as_ref().unwrap().clone().into_any_element(),
+            Tab::Terminal => theme
+                .panel()
+                .flex_1()
+                .min_h_0()
+                .mx(px(14.))
+                .my(px(10.))
+                .overflow_hidden()
+                .child(self.terminal.as_ref().unwrap().clone())
+                .into_any_element(),
             Tab::Settings => self.settings(cx).into_any_element(),
         };
         div()
@@ -1489,10 +1477,11 @@ impl Render for DeviceTools {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(theme.paper))
+            .bg(theme.backdrop())
             .text_color(rgb(theme.ink))
             .text_size(px(13.))
             .font_family(typeface())
+            .child(theme.reflections())
             .when(self.tab == Tab::Files, |d| {
                 d.drag_over::<ExternalPaths>(move |s, _, _, _| {
                     s.border_2().border_color(rgb(theme.accent))
@@ -1502,32 +1491,35 @@ impl Render for DeviceTools {
                 }))
             })
             .child(
-                div()
-                    .h(px(47.))
-                    .flex_none()
-                    .px(px(9.))
-                    .flex()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(rgb(theme.line))
-                    .bg(rgb(theme.surface))
-                    .child(self.tab_button(Tab::Files, "文件管理", Icon::Folder, cx))
-                    .child(self.tab_button(Tab::Terminal, "终端", Icon::Terminal, cx))
-                    .child(self.tab_button(Tab::Activity, "传输记录", Icon::Transfer, cx))
-                    .child(self.tab_button(Tab::Settings, "接收位置", Icon::Settings, cx))
+                titlebar::bar(60., FILES_INSET, w, cx)
+                    .child(
+                        segments(theme)
+                            .occlude()
+                            .child(self.tab_button(Tab::Files, "文件管理", Icon::Folder, cx))
+                            .child(self.tab_button(Tab::Terminal, "终端", Icon::Terminal, cx))
+                            .child(self.tab_button(Tab::Activity, "传输记录", Icon::Transfer, cx))
+                            .child(self.tab_button(Tab::Settings, "接收位置", Icon::Settings, cx)),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_right()
                             .truncate()
-                            .px(px(7.))
-                            .text_size(px(11.))
+                            .px(px(14.))
+                            .text_size(px(12.))
                             .text_color(rgb(theme.muted))
                             .child(self.serial.clone()),
-                    ),
+                    )
+                    .children(titlebar::controls(w, theme)),
             )
-            .child(div().flex_1().min_h_0().child(body))
-            .when(self.tab != Tab::Files, |d| d.child(self.toasts.clone()))
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            // Keep the file actions usable, with the same anchor on all tabs.
+            .child(
+                self.toasts
+                    .overlay()
+                    .pb(px(FILES_INSET + FILE_ACTION_HEIGHT)),
+            )
+            .children(titlebar::resize_edges(w))
     }
 }

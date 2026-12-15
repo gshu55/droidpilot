@@ -1,6 +1,7 @@
 use super::*;
 use crate::mirror::AutomationControls;
 use crate::style::RAIL_WIDTH;
+use crate::titlebar::MIRROR_HEIGHT;
 use gpui_base::input::InputState;
 
 const PROBE: &str = "com.droidpilot.gestureprobe";
@@ -137,10 +138,13 @@ async fn save_plan(
 
 fn open_first_plan(handle: WindowHandle<Mirror>, cx: &mut AsyncApp) -> gpui::Result<()> {
     let library = handle.update(cx, |_, w, _| {
-        point(w.viewport_size().width - px(RAIL_WIDTH + 39.), px(69.))
+        point(
+            w.viewport_size().width - px(RAIL_WIDTH + 39.),
+            px(MIRROR_HEIGHT + 69.),
+        )
     })?;
     click_at(handle, library, cx)?;
-    click_at(handle, point(px(53.), px(106.)), cx)
+    click_at(handle, point(px(53.), px(MIRROR_HEIGHT + 106.)), cx)
 }
 
 async fn open_editor(handle: WindowHandle<Mirror>, cx: &mut AsyncApp) -> gpui::Result<()> {
@@ -243,14 +247,17 @@ pub(super) async fn gesture_windows(
     let (first, second) = (&devices[0].serial, &devices[1].serial);
     open_editor(a, cx).await?;
     save_preview(a, "gesture-editor.png", cx)?;
-    click_at(a, point(px(39.), px(103.)), cx)?;
+    click_at(a, point(px(39.), px(MIRROR_HEIGHT + 103.)), cx)?;
     ensure(
         a.read_with(cx, |v, _| v.automation.recorder.is_some())?,
         "Record button did not begin recording",
     )?;
     tick(cx).await;
     let record_pause = a.update(cx, |_, w, _| {
-        point(w.viewport_size().width - px(RAIL_WIDTH + 108.), px(17.))
+        point(
+            w.viewport_size().width - px(RAIL_WIDTH + 108.),
+            px(MIRROR_HEIGHT + 17.),
+        )
     })?;
     click_at(a, record_pause, cx)?;
     ensure(
@@ -288,7 +295,10 @@ pub(super) async fn gesture_windows(
     tick(cx).await;
     finger(a, "up", 0.42, 0.37, cx)?;
     let end = a.update(cx, |_, w, _| {
-        point(w.viewport_size().width - px(RAIL_WIDTH + 32.), px(17.))
+        point(
+            w.viewport_size().width - px(RAIL_WIDTH + 32.),
+            px(MIRROR_HEIGHT + 17.),
+        )
     })?;
     click_at(a, end, cx)?;
     ensure(
@@ -427,7 +437,7 @@ pub(super) async fn gesture_windows(
     )?;
 
     open_editor(b, cx).await?;
-    click_at(b, point(px(135.), px(103.)), cx)?; // Pick a point in B's editor.
+    click_at(b, point(px(135.), px(MIRROR_HEIGHT + 103.)), cx)?; // Pick a point in B's editor.
     ensure(
         b.read_with(cx, |v, _| v.automation.picking)?,
         "point picker did not open",
@@ -542,7 +552,10 @@ pub(super) async fn gesture_windows(
         }
     }
     let pause = b.update(cx, |_, w, _| {
-        point(w.viewport_size().width - px(RAIL_WIDTH + 69.), px(17.))
+        point(
+            w.viewport_size().width - px(RAIL_WIDTH + 69.),
+            px(MIRROR_HEIGHT + 17.),
+        )
     })?;
     click_at(b, pause, cx)?;
     ensure(
