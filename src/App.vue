@@ -11,11 +11,14 @@ import { useAdbStore } from "./stores/adb";
 import { deviceName, deviceTransport } from "./utils/deviceRoster";
 import NoticeToast from "./components/NoticeToast.vue";
 import ConfirmationDialog from "./components/ConfirmationDialog.vue";
+import AppUpdateDialog from "./components/AppUpdateDialog.vue";
+import { useAppUpdate } from "./composables/useAppUpdate";
 import { confirmation } from "./composables/useConfirmation";
 import { matchAppShortcut, normalizeAppShortcutMap, type AppShortcutAction } from "./config/appShortcuts";
 import { useI18n } from "./i18n";
 
 const adbStore = useAdbStore();
+const { state: updateState } = useAppUpdate();
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
@@ -321,7 +324,7 @@ function appShortcutToToolbarAction(action: AppShortcutAction): MirrorToolbarAct
 }
 
 function handleAppShortcutKeydown(event: KeyboardEvent) {
-  if (confirmation.value || isEditableShortcutTarget(event.target)) {
+  if (confirmation.value || updateState.update || isEditableShortcutTarget(event.target)) {
     return;
   }
 
@@ -767,6 +770,7 @@ watch(theme, syncTheme, { immediate: true });
       </div>
     </div>
     <ConfirmationDialog />
+    <AppUpdateDialog v-if="updateState.update" @exit="closeWindow" />
     <NoticeToast :notice="notice" @close="adbStore.clearNotice" />
   </div>
 </template>

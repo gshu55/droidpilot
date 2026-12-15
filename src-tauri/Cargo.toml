@@ -1,6 +1,6 @@
 [package]
 name = "droidpilot"
-version = "2.0.5"
+version = "2.0.6"
 description = "Desktop Android device control assistant"
 authors = ["you"]
 edition = "2021"
@@ -23,7 +23,7 @@ tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
-tauri-plugin-updater = "2"
+droidpilot-updater = { path = "../crates/updater" }
 tokio = { version = "1", features = ["sync", "time"] }
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }

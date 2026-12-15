@@ -1,56 +1,56 @@
-# 在线更新与发布
+# DroidPilot 在线更新与发布
 
-正式版本仅发布 Windows x64 安装版和便携版。原生版和已有更新功能的经典版共用更新地址：
+Windows x64 的正式更新使用 [CLM 发布中心](https://update.clm.show/)。每个构建只发布一个原生版 NSIS 安装程序 `DroidPilot_X.Y.Z_x64-setup.exe`。文件大小和 SHA-256 由 CLM 保存。更新源、客户端和发布流程均直接使用 CLM，无需另传压缩包、清单或签名文件。
 
-`https://github.com/gshu55/droidpilot/releases/latest/download/latest.json`
+## 客户端
 
-在主窗口「关于」中点击「检查更新」即可检查、下载、安装并重启。原生版先验证对应标签的 `latest.json.sig`，再按签名清单校验安装包或便携版的字节数与 SHA-256。经典版继续验证 NSIS 安装包签名。
+在「关于」中点击「检查更新」。客户端使用 HTTPS 请求以下公开接口，带上当前版本和构建号，无需发布凭据。
 
-有录屏、终端或传输任务时，请先结束任务再点击更新。
+```http
+GET /api/v1/check/droidpilot/windows-x64/stable?version=2.0.6&build=1
+Host: update.clm.show
+```
 
-## 本地发布
+原生版和经典版共用 [Rust 更新模块](../crates/updater/src/lib.rs) 和 [通道配置](../updates.json)。只在服务返回 `has_update=true`，且项目、平台、通道、本机版本和构建号都匹配时提供升级。同一版本只有更高的构建号才能升级。
 
-需要 Windows x64、Rust MSVC 工具链、Windows SDK、Node.js、pnpm 和 PowerShell 7。首次执行 `pnpm install --frozen-lockfile` 安装打包工具。
+- 可选更新展示版本、构建号和纯文本说明，可以稍后再装。服务要求更新时提供安装或退出操作。检查由用户手动发起。
+- 确认前请结束录屏、文件传输和终端任务。客户端只接受 `https://update.clm.show/d/` 下的下载地址，不跟随重定向。安装程序写入临时文件，逐段计算 SHA-256，严格核验字节数及完整哈希。校验失败会丢弃临时文件，保留当前程序，可重新下载。
+- 校验通过后用本地固定路径启动安装程序，安装完成后重启。SHA-256 可以发现文件损坏，文件和校验值来自同一服务，发布者身份依赖 CLM 服务和 HTTPS 的可信性。
 
-签名私钥沿用本地 `.release-signing/droidpilot.key`，目录已被 Git 忽略。也可以用 `-SigningKey` 指定私钥文件，或设置 `TAURI_SIGNING_PRIVATE_KEY` 与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。公钥保存在 `src-tauri/tauri.conf.json`。备份原私钥，不要重新生成、提交或输出私钥，否则旧客户端无法验证更新。此签名用于自动更新，与 Windows Authenticode 代码签名不同。
+## 本地打包
 
-1. 同步 `package.json`、`src-tauri/tauri.conf.json`、三个应用 Cargo 清单及两个 Cargo 锁文件的版本。
-2. 添加 `docs/releases/vX.Y.Z.md`。
-3. 在项目根目录执行：
+需要 Windows x64、Rust MSVC 工具链、Windows SDK、Node.js 22 或更新版、pnpm、PowerShell 7 和 7-Zip。使用 7-Zip 回读安装包中的主程序。
 
-   ```powershell
-   pnpm release:prepare -Tag vX.Y.Z
-   ```
+1. 在 `package.json`、`src-tauri/tauri.conf.json`、`desktop`、`crates/device`、`crates/updater` 和 `src-tauri` 的 Cargo 清单及两份 Cargo 锁文件中同步版本。
+2. 在 `updates.json` 中设置 `build`。同版本重构建时递增。构建号写入 Windows 文件版本的第四段，范围 1 到 65535。
+3. 将 UTF-8 纯文本更新说明写入 `docs/releases/vX.Y.Z.md`，最多 1200 字。
+4. 在项目根目录运行以下命令，将示例版本替换为本次版本。
 
-   脚本运行发布清单、Rust、终端界面、单实例和便携版更新测试，本地编译原生 Release，打包并签名 NSIS 安装包、更新清单。默认输出为 `target/releases/vX.Y.Z/`，可用 `-OutputDirectory` 指定新的输出目录。它会拒绝已有输出目录，避免混入旧文件。
+```powershell
+pnpm install --frozen-lockfile
+$env:DROIDPILOT_TEST_PRIVATE_DESKTOP = '1'
+pnpm release:prepare -Tag v2.0.6
+```
 
-4. 提交代码并推送到 `main`，再执行：
+脚本执行测试、编译原生程序、制作 NSIS 安装包，回读其中的产品名、版本、构建号和程序哈希，最后用客户端再次校验安装包。输出目录 `target/releases/v2.0.6/` 只含安装 EXE，SHA-256 输出到终端。重新构建可用 `-OutputDirectory` 指定新的空路径，上传时通过 `-AssetDirectory` 指向该目录。打包不会连接 CLM 或发布。
 
-   ```powershell
-   pnpm release:publish -Tag vX.Y.Z
-   ```
+## 上传和发布
 
-   发布脚本使用 `GH_TOKEN`、`GITHUB_TOKEN` 或 Git 保存的 GitHub 登录凭据。它要求工作区干净、当前提交已推送到 `origin/main`，核对版本、签名、文件完整性和精确资产列表。随后建立指向同一提交的版本标签，将六个文件上传到草稿 Release，核对服务端 SHA-256 后发布为 latest。推送标签不会触发重复构建。
+本机使用 `$HOME/.codex/skills/clm-release/scripts/clm-release.mjs`。上传和查重使用当前 Windows 用户的 DPAPI 凭据或环境变量 `CLM_RELEASE_TOKEN`，凭据只在发布端使用。
 
-上传失败可对原目录重试。相同草稿中已完整上传的文件会跳过，内容冲突会停止；已公开版本不能覆盖。
+先运行只读预检，确认版本、构建号、安装程序和已有记录。
 
-| 文件 | 用途 |
+```powershell
+pnpm release:upload -Tag v2.0.6 -DryRun
+```
+
+按本次目标选择下面的一条命令。两条命令都只上传一个安装程序，默认更新策略为可选。
+
+| 目标 | 命令 |
 | --- | --- |
-| `DroidPilot_X.Y.Z_x64-setup.exe` | Windows x64 安装版，保留已安装程序的 `droidpilot.exe` 名称 |
-| `DroidPilot_X.Y.Z_x64-setup.exe.sig` | 经典版更新签名 |
-| `DroidPilot_vX.Y.Z_windows_x64_portable.exe` | Windows x64 便携版 |
-| `latest.json` | 安装版、便携版更新信息与完整性清单 |
-| `latest.json.sig` | 原生版更新清单签名 |
-| `SHA256SUMS.txt` | 五个发布文件的 SHA-256 |
+| 保存私有草稿 | `pnpm release:upload -Tag v2.0.6` |
+| 上传并立即公开为当前版 | `pnpm release:publish -Tag v2.0.6` |
 
-## Actions 备用发布
+已有草稿请直接在 CLM 管理页发布。脚本在上传前查重，完成后复核服务端的发布状态、构建号、文件大小和 SHA-256。公开发布还会通过技能脚本检查 `latest` 和本版 `check`。发生超时、中断、重复或复核失败时，先在管理页核对记录，避免重复上传。
 
-也可从 `main` 手动运行 **Release Windows** 工作流，执行同一套 Windows 编译与发布脚本，并在独立运行器中检查从上一正式版安装升级和自动重启。
-
-在仓库 Settings → Secrets and variables → Actions 中配置 `TAURI_SIGNING_PRIVATE_KEY` 为同一私钥文件的完整内容；加密私钥还需要 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。当前密钥无密码。
-
-## 旧版迁移
-
-从 2.0.2 起，Windows 原生版可以直接在线升级，已有更新功能的经典版 Windows x64 继续通过原入口升级。安装版使用 NSIS 更新，便携版在原路径和文件名更新。2.0.0、2.0.1 原生版和 1.1.2 及更早经典版需手动安装一次。
-
-Linux 和 macOS 的历史发布包保留在原版本中，后续正式发布只生成 Windows 包。
+手动运行 **Build Windows installer** 工作流可以在 Windows 运行器上构建并验证全新安装。工作流只保存构建产物，不对外发布。

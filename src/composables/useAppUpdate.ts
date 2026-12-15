@@ -1,61 +1,60 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { computed, reactive, readonly } from "vue";
 
-type Phase = "idle" | "checking" | "current" | "available" | "downloading" | "installing" | "error";
-interface Metadata { version: string; notes: string | null }
-interface Progress { phase: "downloading" | "installing"; downloaded: number; total: number | null; attempt: number }
-// Shared across settings tabs so navigating away does not lose an active download.
-const state = reactive({ phase: "idle" as Phase, update: null as Metadata | null,
-  downloaded: 0, total: null as number | null, attempt: 1,
-  errorCode: "", errorDetail: "", checkedAt: null as Date | null });
+type Phase = "idle" | "checking" | "no_release" | "current" | "available" | "downloading" | "installing" | "error";
+interface Offer { status: "available"; version: string; build: number; notes: string; required: boolean }
+type Check = Offer | { status: "no_release" | "current" };
+interface Progress { phase: "downloading" | "installing"; percent: number }
+
+// An update remains visible if the user changes tabs while the check runs.
+const state = reactive({
+  phase: "idle" as Phase, update: null as Offer | null, percent: 0, errorCode: "",
+});
 const busy = computed(() => ["checking", "downloading", "installing"].includes(state.phase));
-const percent = computed(() => state.total ? Math.min(100, Math.floor(state.downloaded / state.total * 100)) : null);
 
 function fail(error: unknown) {
-  const native = error as { code?: string; detail?: string } | null;
-  state.errorCode = native?.code || "unknown";
-  state.errorDetail = native?.detail || (error instanceof Error ? error.message : String(error));
+  state.errorCode = (error as { code?: string } | null)?.code || "unknown";
   state.phase = "error";
 }
 
 async function check() {
-  if (busy.value) return;
+  if (busy.value || state.update?.required) return;
   state.phase = "checking";
   state.update = null;
-  state.errorCode = state.errorDetail = "";
+  state.errorCode = "";
   try {
-    state.update = await invoke<Metadata | null>("app_update_check");
-    state.checkedAt = new Date();
-    state.phase = state.update ? "available" : "current";
+    const result = await invoke<Check>("app_update_check");
+    state.update = result.status === "available" ? result : null;
+    state.phase = result.status;
   } catch (error) { fail(error); }
+}
+
+function dismiss() {
+  if (busy.value || state.update?.required) return;
+  state.update = null;
+  state.phase = "idle";
+  state.errorCode = "";
 }
 
 async function install() {
   if (busy.value || !state.update) return;
   state.phase = "downloading";
-  state.downloaded = 0;
-  state.total = null;
-  state.attempt = 1;
-  state.errorCode = state.errorDetail = "";
+  state.percent = 0;
+  state.errorCode = "";
   const progress = new Channel<Progress>();
   let receiving = true;
   progress.onmessage = (event) => {
     if (!receiving) return;
     state.phase = event.phase;
-    state.downloaded = event.downloaded;
-    state.total = event.total;
-    state.attempt = event.attempt;
+    state.percent = event.percent;
   };
-  try { await invoke("app_update_install", { progress }); }
-  catch (error) { fail(error); }
+  try {
+    await invoke("app_update_install", { progress });
+    state.phase = "installing";
+  } catch (error) { fail(error); }
   finally { receiving = false; }
 }
 
 export function useAppUpdate() {
-  async function checkAndInstall() {
-    if (busy.value) return;
-    await check();
-    if (state.phase === "available") await install();
-  }
-  return { state: readonly(state), busy, percent, check, install, checkAndInstall };
+  return { state: readonly(state), busy, check, install, dismiss };
 }

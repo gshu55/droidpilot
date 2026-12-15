@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/device", "desktop"]
+members = ["crates/device", "crates/updater", "desktop"]
 default-members = ["desktop"]
 exclude = ["src-tauri"]
 resolver = "3"

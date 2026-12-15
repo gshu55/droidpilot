@@ -1470,15 +1470,15 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "droidpilot-desktop"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
  "arboard",
  "async-channel",
- "base64 0.22.1",
  "dirs 6.0.0",
  "droidpilot-device",
+ "droidpilot-updater",
  "embed-resource",
  "futures-lite",
  "gpui-base",
@@ -1486,19 +1486,14 @@ dependencies = [
  "gpui-pre-platform",
  "image",
  "ksni",
- "minisign-verify",
  "mp4",
  "objc2-app-kit 0.3.2",
  "openh264",
  "portable-pty",
  "raw-window-handle",
- "reqwest",
  "rustix",
- "self-replace",
- "semver",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "tray-icon",
  "windows-sys 0.61.2",
@@ -1508,12 +1503,27 @@ dependencies = [
 
 [[package]]
 name = "droidpilot-device"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "dirs 6.0.0",
  "portable-pty",
  "serde",
  "sysinfo",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "droidpilot-updater"
+version = "2.0.6"
+dependencies = [
+ "anyhow",
+ "dirs 6.0.0",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
  "tempfile",
  "windows-sys 0.61.2",
 ]
@@ -3642,12 +3652,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "minisign-verify"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22f9645cb765ea72b8111f36c522475d2daa0d22c957a9826437e97534bc4e9e"
-
-[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5762,17 +5766,6 @@ checksum = "6ce2691df843ecc5d231c0b14ece2acc3efb62c0a398c7e1d875f3983ce020e3"
 dependencies = [
  "core-foundation-sys",
  "libc",
-]
-
-[[package]]
-name = "self-replace"
-version = "1.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "609c5606d9d357b26e4ee1a7a01beac396628d0fa01ebbade2a09cefb88e65af"
-dependencies = [
- "fastrand",
- "tempfile",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 {
   "name": "droidpilot",
   "private": true,
-  "version": "2.0.5",
+  "version": "2.0.6",
   "type": "module",
   "scripts": {
     "start": "cargo run --locked",
@@ -12,10 +12,10 @@
     "preview": "vite preview",
     "clean": "rimraf dist src-tauri/target",
     "release:prepare": "pwsh -NoProfile -File .github/scripts/prepare-release.ps1",
-    "release:publish": "pwsh -NoProfile -File .github/scripts/publish-release.ps1",
+    "release:upload": "pwsh -NoProfile -File .github/scripts/publish-release.ps1",
+    "release:publish": "pwsh -NoProfile -File .github/scripts/publish-release.ps1 -Publish",
     "tauri": "tauri",
     "build:win:exe": "tauri build --bundles nsis",
-    "build:win:portable": "tauri build --no-bundle",
     "build:mac:dmg": "tauri build --bundles dmg",
     "build:linux:deb": "tauri build --bundles deb"
   },

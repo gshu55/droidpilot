@@ -122,7 +122,13 @@ impl Manager {
 
     fn empty(cx: &mut Context<Self>) -> Self {
         let updater = cx.global::<Desktop>().updater.clone();
-        cx.observe(&updater, |v: &mut Self, _, cx| {
+        cx.observe(&updater, |v: &mut Self, updater, cx| {
+            let update = updater.read(cx);
+            if update.required() {
+                v.page = Page::About;
+            } else if v.page != Page::About && update.phase == crate::updater::Phase::Available {
+                v.toasts.show("有可用更新，请在「关于」中查看", cx);
+            }
             if v.page == Page::About {
                 cx.notify();
             }
@@ -412,6 +418,7 @@ impl Manager {
         let theme = Palette::get(cx);
         let compact = viewport.width < px(700.);
         let narrow = viewport.width < px(660.);
+        let required = cx.global::<Desktop>().updater.read(cx).required();
         let navigation = |page, cx: &mut Context<Self>| {
             self.navigation(page, cx)
                 .when(narrow, |b| b.px(px(5.)).gap(px(4.)))
@@ -471,14 +478,16 @@ impl Manager {
                                 )
                             }),
                     )
-                    .child(
-                        segments(theme)
-                            .occlude()
-                            .child(navigation(Page::Devices, cx))
-                            .child(navigation(Page::Terminal, cx))
-                            .child(navigation(Page::Settings, cx))
-                            .child(navigation(Page::About, cx)),
-                    )
+                    .when(!required, |bar| {
+                        bar.child(
+                            segments(theme)
+                                .occlude()
+                                .child(navigation(Page::Devices, cx))
+                                .child(navigation(Page::Terminal, cx))
+                                .child(navigation(Page::Settings, cx))
+                                .child(navigation(Page::About, cx)),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -504,7 +513,7 @@ impl Manager {
                             .children(titlebar::controls(w, theme)),
                     ),
             );
-        if self.page == Page::About {
+        if required || self.page == Page::About {
             return root.child(self.about(compact, cx));
         }
         if self.page == Page::Settings {
@@ -761,7 +770,9 @@ impl Manager {
         let theme = Palette::get(cx);
         let updater = cx.global::<Desktop>().updater.clone();
         let phase = updater.read(cx).phase;
-        let busy = phase != crate::updater::Phase::Idle;
+        let busy = phase.busy();
+        let action = updater.clone();
+        let offer = updater.read(cx).pending.as_ref();
         div()
             .id("about-page")
             .flex_1()
@@ -796,19 +807,88 @@ impl Manager {
                         div()
                             .text_size(px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("版本 v{}", crate::updater::VERSION)),
+                            .child(format!(
+                                "版本 v{} · 构建 {}",
+                                crate::updater::VERSION,
+                                droidpilot_updater::build()
+                            )),
                     )
                     .child(
                         button(theme, "app-update", phase.label(), Icon::Refresh, true)
                             .debug_selector(|| "app-update".into())
                             .when(busy, |b| b.opacity(0.65).cursor_default())
                             .when(!busy, |b| {
-                                b.on_click(move |_, _, cx| {
-                                    updater.update(cx, |v, cx| v.start(cx));
+                                b.on_click(move |e, _, cx| {
+                                    // A double-click on "Check" must not accept the resulting offer.
+                                    if e.click_count() <= 1 {
+                                        action.update(cx, |v, cx| v.start(cx));
+                                    }
                                 })
                             }),
                     ),
             )
+            .when_some(offer, |page, update| {
+                let required = update.required;
+                let label = if required {
+                    "需要更新"
+                } else {
+                    "可用更新"
+                };
+                let cancel = updater.clone();
+                page.child(
+                    theme
+                        .panel()
+                        .w_full()
+                        .flex_none()
+                        .p(px(16.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .text_size(px(14.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap(px(8.))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                                    "{label}  v{} · 构建 {}",
+                                    update.version, update.build
+                                )))
+                                .when(!busy, |row| {
+                                    row.child(
+                                        button(
+                                            theme,
+                                            "dismiss-update",
+                                            if required { "退出应用" } else { "稍后" },
+                                            Icon::Close,
+                                            false,
+                                        )
+                                        .debug_selector(|| "dismiss-update".into())
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                if required {
+                                                    cx.defer(crate::tray::quit);
+                                                } else {
+                                                    cancel.update(cx, |v, cx| v.dismiss(cx));
+                                                }
+                                            },
+                                        ),
+                                    )
+                                }),
+                        )
+                        .when(!update.notes.is_empty(), |card| {
+                            card.child(div().child(update.notes.clone()))
+                        })
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(theme.muted))
+                                .child("安装后将自动重启，请先结束录屏、文件传输和终端任务。"),
+                        ),
+                )
+            })
     }
 }
 
@@ -918,6 +998,56 @@ mod tests {
             assert!(ui.debug_bounds("notice-area").is_none());
             assert_eq!(ui.debug_bounds("receive-folder"), Some(folder));
         }
+    }
+
+    #[gpui::test]
+    fn update_offers_can_be_deferred_only_when_optional(cx: &mut TestAppContext) {
+        use crate::{Desktop, updater::Phase};
+        let temp = tempfile::tempdir().unwrap();
+        cx.update(|app| {
+            crate::initialize_at(app, Default::default(), temp.path().join("prefs.json"))
+        });
+        let (_, ui) = cx.add_window_view(|_, cx| Manager::empty(cx));
+        ui.simulate_resize(gpui::size(px(500.), px(330.)));
+        let updater = ui.update(|_, app| app.global::<Desktop>().updater.clone());
+        click(ui, "main-about");
+        updater.update(ui, |v, cx| {
+            v.pending = Some(droidpilot_updater::Update::test_offer(false));
+            v.phase = Phase::Available;
+            cx.notify();
+        });
+        click(ui, "dismiss-update");
+        updater.read_with(ui, |v, _| {
+            assert!(v.pending.is_none());
+            assert_eq!(v.phase, Phase::Idle);
+        });
+        click(ui, "main-manager");
+        updater.update(ui, |v, cx| {
+            v.pending = Some(droidpilot_updater::Update::test_offer(false));
+            v.phase = Phase::Failed;
+            v.toasts.show("更新失败 · 安装程序 SHA-256 校验失败", cx);
+            cx.notify();
+        });
+        ui.run_until_parked();
+        updater.read_with(ui, |v, app| {
+            assert_eq!(
+                v.toasts.message(app).as_deref(),
+                Some("更新失败 · 安装程序 SHA-256 校验失败")
+            );
+            assert_eq!(v.phase.label(), "重试安装");
+        });
+        updater.update(ui, |v, cx| {
+            v.pending = Some(droidpilot_updater::Update::test_offer(true));
+            v.phase = Phase::Available;
+            v.dismiss(cx);
+            assert!(v.required());
+            cx.notify();
+        });
+        ui.run_until_parked();
+        ui.update(|w, app| w.draw(app).clear(app));
+        assert!(ui.debug_bounds("main-manager").is_none());
+        assert!(ui.debug_bounds("app-update").is_some());
+        assert!(ui.debug_bounds("dismiss-update").unwrap().bottom() <= px(330.));
     }
 
     #[gpui::test]

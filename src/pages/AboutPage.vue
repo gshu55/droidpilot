@@ -10,17 +10,14 @@ import appIcon from "../../src-tauri/icons/icon-source.svg";
 import icons from "../assets/action-icons.json";
 
 const { t } = useI18n();
-const { state, busy, percent, checkAndInstall } = useAppUpdate();
+const { state, busy, check } = useAppUpdate();
 const appVersion = ref(__APP_VERSION__);
 const tauriVersion = ref("");
 const adbStore = useAdbStore();
 const desktop = isTauri();
 const repository = "https://github.com/gshu55/droidpilot";
-const errorMessage = computed(() => t(`about.updateError.${["check", "timeout", "download", "signature", "install", "busy", "missing"].includes(state.errorCode) ? state.errorCode : "unknown"}`));
+const errorMessage = computed(() => t(`about.updateError.${["check", "busy"].includes(state.errorCode) ? state.errorCode : "unknown"}`));
 const buttonLabel = computed(() => {
-  if (state.phase === "downloading" && percent.value !== null) {
-    return t("about.downloadPercent", { percent: percent.value });
-  }
   return busy.value ? t(`about.phase.${state.phase}`) : t("about.checkUpdate");
 });
 
@@ -31,9 +28,11 @@ async function visit(path = "") {
 
 async function updateApp() {
   if (busy.value) return;
-  await checkAndInstall();
+  await check();
   if (state.phase === "error") adbStore.setNotice("error", errorMessage.value);
-  if (state.phase === "current") adbStore.setNotice("success", t("about.phase.current"));
+  if (state.phase === "current" || state.phase === "no_release") {
+    adbStore.setNotice("success", t(`about.phase.${state.phase}`));
+  }
 }
 
 onMounted(async () => {

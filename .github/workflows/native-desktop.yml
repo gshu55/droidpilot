@@ -6,6 +6,9 @@ on:
     paths:
       - 'desktop/**'
       - 'crates/device/**'
+      - 'crates/updater/**'
+      - 'updates.json'
+      - '.github/scripts/**'
       - 'src-tauri/**'
       - 'src/**'
       - 'tests/**'
@@ -46,9 +49,6 @@ jobs:
       - if: runner.os == 'Windows'
         name: Check terminal colors in light and dark themes
         run: cargo test --locked -p droidpilot-desktop --features window-tests native_terminal_colors -- --ignored --test-threads=1
-      - if: runner.os == 'Windows'
-        name: Replace a running portable executable, restart it and verify rollback
-        run: cargo test --locked -p droidpilot-desktop --features window-tests --bin droidpilot-desktop updater::install::tests::install_packaged_update -- --ignored --exact
       - if: runner.os != 'Linux'
         env:
           DROIDPILOT_TEST_HOST_CLIPBOARD: '1'
@@ -85,16 +85,14 @@ jobs:
           $exe = Get-Item target/release/droidpilot-desktop.exe
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($exe.VersionInfo.ProductVersion -ne $version) { throw 'Wrong EXE version' }
-          New-Item -ItemType Directory -Force target/packages | Out-Null
-          Copy-Item $exe.FullName target/packages/
+          $build = (Get-Content updates.json -Raw | ConvertFrom-Json).build
+          if ($exe.VersionInfo.FilePrivatePart -ne $build) { throw 'Wrong EXE build number' }
       - if: runner.os != 'Windows'
         run: sh desktop/package-unix.sh target/release/droidpilot-desktop
       - if: runner.os == 'Linux'
         run: |
           test "$(dpkg-deb -f target/packages/*.deb Architecture)" = "$(dpkg --print-architecture)"
-          test_bin=$(cargo test --locked -p droidpilot-desktop --features window-tests --bin droidpilot-desktop --no-run --message-format=json | jq -r 'select(.reason == "compiler-artifact" and .target.name == "droidpilot-desktop" and .profile.test and .executable != null) | .executable')
-          test -x "$test_bin"
-          sudo env DROIDPILOT_TEST_PACKAGE="$(realpath target/packages/*.deb)" "$test_bin" --ignored --exact updater::install::tests::install_packaged_update
+          sudo apt-get -y --no-remove install "$(realpath target/packages/*.deb)"
           cmp target/release/droidpilot-desktop /usr/bin/droidpilot-desktop
           xvfb-run -a sh desktop/tests/installed-linux.sh
       - if: runner.os == 'macOS'
@@ -103,14 +101,14 @@ jobs:
           packages=("$GITHUB_WORKSPACE"/target/packages/*.app.zip)
           test "${#packages[@]}" -eq 1
           test -f "${packages[0]}"
-          DROIDPILOT_TEST_PACKAGE="${packages[0]}" cargo test --locked -p droidpilot-desktop --features window-tests --bin droidpilot-desktop updater::install::tests::install_packaged_update -- --ignored --exact
           ditto -x -k "${packages[0]}" "$RUNNER_TEMP/native-check"
           app="$RUNNER_TEMP/native-check/DroidPilot.app"
           lipo "$app/Contents/MacOS/droidpilot-desktop" -verify_arch "$(uname -m)"
           codesign --verify --strict "$app"
           codesign --verify --strict src-tauri/binaries/macos/adb
           swift desktop/tests/installed-macos.swift "$app"
-      - uses: actions/upload-artifact@v4
+      - if: runner.os != 'Windows'
+        uses: actions/upload-artifact@v4
         with:
           name: DroidPilot-${{ runner.os }}-${{ runner.arch }}
           path: target/packages/*
@@ -139,6 +137,7 @@ jobs:
         with:
           workspaces: src-tauri -> target
       - run: pnpm install --frozen-lockfile
+      - run: node --test tests/app-update.test.cjs .github/scripts/release-assets.test.mjs
       - run: pnpm run build:web
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
       - if: runner.os == 'Linux'

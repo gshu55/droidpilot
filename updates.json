@@ -1,0 +1,6 @@
+{
+  "project": "droidpilot",
+  "platform": "windows-x64",
+  "channel": "stable",
+  "build": 1
+}

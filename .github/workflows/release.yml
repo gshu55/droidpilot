@@ -1,10 +1,10 @@
-name: Release Windows
+name: Build Windows installer
 
 on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
@@ -18,8 +18,6 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - name: Check release source
         run: |
           if ($env:GITHUB_REF -ne 'refs/heads/main') { throw 'Run the release workflow from main' }
@@ -34,21 +32,12 @@ jobs:
           cache: pnpm
       - uses: Swatinem/rust-cache@v2
       - run: pnpm install --frozen-lockfile
-      - name: Test, build and sign Windows packages
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Test and build the Windows installer
         run: ./.github/scripts/prepare-release.ps1 -Tag $env:RELEASE_TAG
-      - name: Check installed upgrade and automatic restart on this disposable runner
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Check the packaged application on this disposable runner
         run: ./.github/scripts/test-windows-update.ps1 -AssetDirectory "target/releases/$env:RELEASE_TAG"
       - uses: actions/upload-artifact@v4
         with:
           name: DroidPilot-Windows-X64
-          path: target/releases/${{ env.RELEASE_TAG }}/*
+          path: target/releases/${{ env.RELEASE_TAG }}/*_x64-setup.exe
           if-no-files-found: error
-      - name: Upload verified packages and publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: ./.github/scripts/publish-release.ps1 -Tag $env:RELEASE_TAG

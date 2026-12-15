@@ -29,7 +29,7 @@ DroidPilot 的原生桌面版使用 Rust 和 GPUI。启动后进入设备管理�
 
 项目根目录使用 `cargo run --locked` 启动，使用 `cargo build --release --locked` 构建。Windows 可直接打开 `target/release/droidpilot-desktop.exe`。也可以用 `npm run dev` 和 `npm run build` 执行相同操作。原生版不需要安装前端依赖。
 
-正式版本仅发布 Windows x64 安装版和便携版。使用 `pnpm release:prepare -Tag vX.Y.Z` 在 Windows 本地测试、编译和签名，再使用 `pnpm release:publish -Tag vX.Y.Z` 上传发布，完整步骤见 [在线更新与发布](docs/UPDATING.md)。
+正式版通过 CLM 提供一个 Windows x64 安装程序。在「关于」中检查更新，确认后下载，文件大小和 SHA-256 均匹配后才会安装。用 `pnpm release:prepare -Tag vX.Y.Z` 在 Windows 本地测试和打包。上传草稿与公开发布的步骤见 [在线更新与发布](docs/UPDATING.md)。
 
 首次编译需要按 `rust-toolchain.toml` 安装 Rust，以及本机 C/C++ 构建工具。投屏使用内置 scrcpy 服务端和进程内的 OpenH264 解码，按各设备的屏幕分辨率采集，默认上限为 30 帧/秒。设备窗口随画面方向调整，缩放窗口时等比显示完整画面。
 
@@ -71,7 +71,7 @@ Windows 的双窗口回归使用两台可供测试的安卓模拟器，会在两
 
 ## 经典工具版
 
-Tauri 与 Vue 版本保留文件管理与预览、终端、录屏、APK 安装、命令历史和收藏。使用 `npm install`、`npm run tauri dev` 启动，或使用 `npm run tauri build` 构建。经典版和原生版共用设备发现与 scrcpy 协议实现。经典版 Windows 安装包使用 `npm run build:win:exe`，绿色版使用 `npm run build:win:portable`。
+Tauri 与 Vue 版本保留文件管理与预览、终端、录屏、APK 安装、命令历史和收藏。使用 `npm install`、`npm run tauri dev` 启动，或使用 `npm run tauri build` 构建。经典版和原生版共用设备发现、scrcpy 协议和 CLM 更新实现。开发时可用 `npm run build:win:exe` 本地打包经典版，CLM 稳定通道提供原生版安装程序。
 
 ### 经典版的并排工作区
 

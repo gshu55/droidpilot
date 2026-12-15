@@ -21,10 +21,17 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=windows.rc");
         println!("cargo:rerun-if-changed=../src-tauri/icons/icon.ico");
+        println!("cargo:rerun-if-changed=../updates.json");
+        let settings: serde_json::Value =
+            serde_json::from_str(include_str!("../updates.json")).unwrap();
+        let build = settings["build"]
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .expect("invalid Windows build");
         let version = env!("CARGO_PKG_VERSION");
         let resource_version = [
             format!("APP_VERSION={version}"),
-            format!("APP_VERSION_TUPLE={},0", version.replace('.', ",")),
+            format!("APP_VERSION_TUPLE={},{build}", version.replace('.', ",")),
         ];
         embed_resource::compile("windows.rc", resource_version)
             .manifest_required()

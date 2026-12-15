@@ -87,7 +87,10 @@ async function exercise(entry, host) {
       case 'check_adb_availability': return { available: true };
       case 'get_cargo_package_version': return '1.1.4';
       case 'plugin:app|tauri_version': return '2.0.0';
-      case 'app_update_check': return { version: '1.2.0', notes: null };
+      case 'app_update_check': return {
+        status: 'available', version: '3.0.0', build: 2, notes: '<b>更新说明</b>',
+        required: calls.filter(c => c.command === 'app_update_check').length > 1,
+      };
       case 'list_adb_devices': return roster;
       case 'plugin:path|resolve_directory': return downloads;
       case 'start_scrcpy_mirror': {
@@ -244,8 +247,21 @@ async function exercise(entry, host) {
   await click('.root-settings-action-btn'); await click('.settings-tab:last-child');
   check(document.querySelectorAll('.update-panel button').length === 1, 'Expected exactly one update button');
   await click('.update-panel button');
-  await wait(() => last('app_update_install'), 'One click did not automatically start the installer');
-  check(!dialog() && calls.filter(c => c.command === 'app_update_install').length === 1, 'Update flow repeated the installation');
+  const update = () => element('dialog.update-dialog[open]');
+  await wait(update, 'Missing update confirmation');
+  check(!last('app_update_install') && update().textContent.includes('3.0.0') &&
+    update().textContent.includes('构建 2') && update().textContent.includes('<b>更新说明</b>') &&
+    !update().querySelector('b'), 'The offer must show the build and plain text notes before installing');
+  await click('.btn-ghost', update());
+  check(!last('app_update_install') && !update(), 'Later must cancel the optional update');
+  await click('.update-panel button');
+  await wait(update, 'Missing required update');
+  update().dispatchEvent(new Event('cancel', { cancelable: true }));
+  await sleep(0);
+  check(update()?.textContent.includes('退出应用') && !last('app_update_install'), 'Required update was skipped');
+  await click('.btn-primary', update());
+  await wait(() => last('app_update_install'), 'Confirmation did not start the installer');
+  check(calls.filter(c => c.command === 'app_update_install').length === 1, 'Update flow repeated the installation');
 }
 
 const candidates = [process.env.CHROME_BIN, 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/chromium', '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
