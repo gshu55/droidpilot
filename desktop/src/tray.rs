@@ -242,7 +242,7 @@ async fn create(events: Sender<Action>) -> anyhow::Result<Handle> {
     let pixels = icon()?;
     let (width, height) = pixels.dimensions();
     let mut data = pixels.into_raw();
-    for rgba in data.chunks_exact_mut(4) {
+    for rgba in data.as_chunks_mut::<4>().0 {
         rgba.rotate_right(1);
     }
     let tray = LinuxTray {

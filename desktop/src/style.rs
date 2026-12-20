@@ -485,54 +485,6 @@ pub fn tool_scrollbar(handle: &gpui::ScrollHandle, theme: Palette) -> gpui_base:
         })
 }
 
-#[cfg(test)]
-mod theme_tests {
-    use super::*;
-
-    #[test]
-    fn dark_materials_stay_neutral_with_any_accent() {
-        let base = Palette::new(Mode::Dark, None, WindowAppearance::Light);
-        for accent in [None, Some(0xde2800), Some(DEFAULT_BLUE)] {
-            let p = Palette::new(Mode::System, accent, WindowAppearance::VibrantDark);
-            let neutral = |color| {
-                let [_, r, g, b] = u32::to_be_bytes(color);
-                assert!(r == g && g == b, "unexpected hue #{color:06x}");
-            };
-            for color in [p.paper, p.surface, p.ink, p.muted, p.line, p.tint] {
-                neutral(color);
-            }
-            if accent.is_none() {
-                neutral(p.accent);
-                neutral(p.primary);
-            }
-            assert_eq!(p.backdrop(), base.backdrop());
-            assert_eq!(p.frost(), base.frost());
-            assert_eq!(p.overlay(), base.overlay());
-        }
-    }
-
-    #[test]
-    fn mode_override_system_changes_and_custom_accent_contrast() {
-        for system in [WindowAppearance::Light, WindowAppearance::Dark] {
-            for (mode, dark) in [
-                (Mode::System, system == WindowAppearance::Dark),
-                (Mode::Light, false),
-                (Mode::Dark, true),
-            ] {
-                for color in [DEFAULT_BLUE, 0, WHITE, 0x838383, 0xffedca] {
-                    let p = Palette::new(mode, Some(color), system);
-                    assert_eq!(p.dark, dark);
-                    assert_eq!(p.primary, color);
-                    assert!(
-                        contrast(p.accent, p.tint) >= 4.5 && contrast(p.accent, p.surface) >= 4.5
-                    );
-                    assert!(contrast(p.primary, p.on_primary) >= 4.5);
-                }
-            }
-        }
-    }
-}
-
 pub fn segments(p: Palette) -> Div {
     p.panel()
         .flex()
@@ -687,4 +639,52 @@ pub fn button(
         .px(px(14.))
         .child(icon(symbol, 15., fg))
         .child(label)
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    #[test]
+    fn dark_materials_stay_neutral_with_any_accent() {
+        let base = Palette::new(Mode::Dark, None, WindowAppearance::Light);
+        for accent in [None, Some(0xde2800), Some(DEFAULT_BLUE)] {
+            let p = Palette::new(Mode::System, accent, WindowAppearance::VibrantDark);
+            let neutral = |color| {
+                let [_, r, g, b] = u32::to_be_bytes(color);
+                assert!(r == g && g == b, "unexpected hue #{color:06x}");
+            };
+            for color in [p.paper, p.surface, p.ink, p.muted, p.line, p.tint] {
+                neutral(color);
+            }
+            if accent.is_none() {
+                neutral(p.accent);
+                neutral(p.primary);
+            }
+            assert_eq!(p.backdrop(), base.backdrop());
+            assert_eq!(p.frost(), base.frost());
+            assert_eq!(p.overlay(), base.overlay());
+        }
+    }
+
+    #[test]
+    fn mode_override_system_changes_and_custom_accent_contrast() {
+        for system in [WindowAppearance::Light, WindowAppearance::Dark] {
+            for (mode, dark) in [
+                (Mode::System, system == WindowAppearance::Dark),
+                (Mode::Light, false),
+                (Mode::Dark, true),
+            ] {
+                for color in [DEFAULT_BLUE, 0, WHITE, 0x838383, 0xffedca] {
+                    let p = Palette::new(mode, Some(color), system);
+                    assert_eq!(p.dark, dark);
+                    assert_eq!(p.primary, color);
+                    assert!(
+                        contrast(p.accent, p.tint) >= 4.5 && contrast(p.accent, p.surface) >= 4.5
+                    );
+                    assert!(contrast(p.primary, p.on_primary) >= 4.5);
+                }
+            }
+        }
+    }
 }

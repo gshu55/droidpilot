@@ -30,6 +30,11 @@ test('only one NSIS installer may be staged and its SHA-256 is computed over the
   const result = installer(info, dir);
   assert.equal(result.size, bytes.length);
   assert.equal(result.sha256, createHash('sha256').update(bytes).digest('hex'));
+  writeFileSync(join(dir, 'build-info.txt'), 'rustc');
+  writeFileSync(join(dir, 'SHA256SUMS'), `${result.sha256}  ${info.filename}\r\n`);
+  assert.deepEqual(installer(info, dir), result);
+  writeFileSync(file, Buffer.concat([bytes, Buffer.from('modified')]));
+  assert.throws(() => installer(info, dir), /RustBuild SHA-256 mismatch/);
   writeFileSync(join(dir, 'another-file'), 'extra');
   assert.throws(() => installer(info, dir), /Expected only/);
 });

@@ -32,14 +32,20 @@ export function releaseInfo(tag) {
 
 export function installer(info, directory) {
   const files = readdirSync(directory, { withFileTypes: true });
-  if (files.length !== 1 || files[0].name !== info.filename || !files[0].isFile()) {
+  const batch = files.some(entry => entry.name === 'SHA256SUMS');
+  const expected = batch ? [info.filename, 'SHA256SUMS', 'build-info.txt'] : [info.filename];
+  if (files.length !== expected.length || files.some(entry => !entry.isFile() || !expected.includes(entry.name))) {
     throw new Error(`Expected only ${info.filename} in the release directory`);
   }
   const file = resolve(directory, info.filename);
   const bytes = readFileSync(file);
   if (bytes.length > 512 * 1024 * 1024 || bytes.toString('ascii', 0, 2) !== 'MZ' ||
       !bytes.includes('NullsoftInst')) throw new Error('Invalid NSIS installer');
-  return { ...info, file, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  if (batch && read(join(directory, 'SHA256SUMS')).trimEnd() !== `${sha256}  ${info.filename}`) {
+    throw new Error('RustBuild SHA-256 mismatch');
+  }
+  return { ...info, file, size: bytes.length, sha256 };
 }
 
 function clm(args) {

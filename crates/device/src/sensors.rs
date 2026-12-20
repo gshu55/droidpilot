@@ -38,7 +38,7 @@ fn console(serial: &str, args: &[&str]) -> Result<String, String> {
     // The emulator console can reply KO or close without OK while adb still exits successfully.
     if !output.status.success()
         || text.lines().any(|line| line.trim_start().starts_with("KO"))
-        || text.lines().map(str::trim).last() != Some("OK")
+        || text.lines().next_back().map(str::trim) != Some("OK")
     {
         return Err(adb_failure_message(&output, "模拟器未确认加速度指令"));
     }

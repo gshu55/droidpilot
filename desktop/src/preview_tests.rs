@@ -52,14 +52,14 @@ fn hidden_preview_only_reports_size_and_restores_the_latest_static_picture() {
     let latest = preview.read_latest().unwrap().unwrap();
     assert_eq!(latest.size, (4, 18));
     let frame = latest.image.unwrap();
-    for bgra in frame.as_bytes(0).unwrap().chunks_exact(4) {
+    for bgra in frame.as_bytes(0).unwrap().as_chunks::<4>().0 {
         assert!(bgra[0] >= 253 && bgra[1] <= 2 && bgra[2] <= 2 && bgra[3] == 255);
     }
     preview.offer(&solid(18, 4, 41, 240, 110)).unwrap();
     preview.offer(&solid(18, 4, 81, 90, 240)).unwrap();
     assert_eq!(ready.len(), 1);
     let frame = preview.read_latest().unwrap().unwrap().image.unwrap();
-    for bgra in frame.as_bytes(0).unwrap().chunks_exact(4) {
+    for bgra in frame.as_bytes(0).unwrap().as_chunks::<4>().0 {
         assert!(bgra[0] <= 2 && bgra[1] <= 2 && bgra[2] >= 252 && bgra[3] == 255);
     }
 }
@@ -83,11 +83,9 @@ fn direct_bgra_matches_decoder_colors_with_padded_rows() {
     let mut planes = Planes::default();
     planes.copy_from(&yuv);
     let after = planes.bgra((width as u16, height as u16)).unwrap();
-    for (i, (rgba, bgra)) in before
-        .chunks_exact(4)
-        .zip(after.chunks_exact(4))
-        .enumerate()
-    {
+    let (rgba_pixels, _) = before.as_chunks::<4>();
+    let (bgra_pixels, _) = after.as_chunks::<4>();
+    for (i, (rgba, bgra)) in rgba_pixels.iter().zip(bgra_pixels).enumerate() {
         let luma = yuv.y()[i / width * yuv.strides().0 + i % width];
         // A lossy codec can overshoot studio black. The SIMD converter clamps this
         // excursion before applying chroma; the decoder's reference clamps after it.

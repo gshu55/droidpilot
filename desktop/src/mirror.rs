@@ -1156,7 +1156,7 @@ fn save_frame(frame: &RenderImage, path: &Path, replace: bool) -> Result<PathBuf
     }
     let (w, h) = dimensions(frame);
     let mut rgba = frame.as_bytes(0).ok_or("没有可保存的画面")?.to_vec();
-    for p in rgba.chunks_exact_mut(4) {
+    for p in rgba.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
     }
     let directory = path.parent().unwrap_or(Path::new("."));

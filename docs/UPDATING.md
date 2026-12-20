@@ -17,40 +17,41 @@ Host: update.clm.show
 - 确认前请结束录屏、文件传输和终端任务。客户端只接受 `https://update.clm.show/d/` 下的下载地址，不跟随重定向。安装程序写入临时文件，逐段计算 SHA-256，严格核验字节数及完整哈希。校验失败会丢弃临时文件，保留当前程序，可重新下载。
 - 校验通过后用本地固定路径启动安装程序，安装完成后重启。SHA-256 可以发现文件损坏，文件和校验值来自同一服务，发布者身份依赖 CLM 服务和 HTTPS 的可信性。
 
-## 本地打包
+## RustBuild 构建中心
 
-需要 Windows x64、Rust MSVC 工具链、Windows SDK、Node.js 22 或更新版、pnpm、PowerShell 7 和 7-Zip。使用 7-Zip 回读安装包中的主程序。
+在 Windows x64 上启动 [RustBuild 构建中心](http://127.0.0.1:18773/)，将 `droidpilot` 登记到当前仓库根目录，驱动选 `staged`，Windows 更新平台保留 `windows-x64`。使用项目指定的 Rust MSVC 工具链、Windows SDK、Node.js 22 或更新版、pnpm、PowerShell 7.2 或更新版和 7-Zip。首次打包前运行 `pnpm install --frozen-lockfile` 安装仓库锁定的 Tauri 打包工具。
 
 1. 在 `package.json`、`src-tauri/tauri.conf.json`、`desktop`、`crates/device`、`crates/updater` 和 `src-tauri` 的 Cargo 清单及两份 Cargo 锁文件中同步版本。
 2. 在 `updates.json` 中设置 `build`。同版本重构建时递增。构建号写入 Windows 文件版本的第四段，范围 1 到 65535。
 3. 将 UTF-8 纯文本更新说明写入 `docs/releases/vX.Y.Z.md`，最多 1200 字。
-4. 在项目根目录运行以下命令，将示例版本替换为本次版本。
+4. 在中心选择 DroidPilot → Windows → 构建，或在仓库根目录运行以下命令提交同一任务。命令中的标签须与项目版本一致。
 
 ```powershell
-pnpm install --frozen-lockfile
-$env:DROIDPILOT_TEST_PRIVATE_DESKTOP = '1'
-pnpm release:prepare -Tag v2.0.6
+pnpm release:prepare -Tag v2.0.7
 ```
 
-脚本执行测试、编译原生程序、制作 NSIS 安装包，回读其中的产品名、版本、构建号和程序哈希，最后用客户端再次校验安装包。输出目录 `target/releases/v2.0.6/` 只含安装 EXE，SHA-256 输出到终端。重新构建可用 `-OutputDirectory` 指定新的空路径，上传时通过 `-AssetDirectory` 指向该目录。打包不会连接 CLM 或发布。
+记录任务编号。构建中心检查格式、Clippy 和工作区测试，编译原生程序，在独立桌面执行窗口回归。打包脚本用 Tauri 将本次 GPUI 程序封装成 NSIS 安装包，解出主程序，核对产品名、版本、构建号和程序摘要，再用客户端校验安装包。打包不会上传文件。
 
-## 上传和发布
+成功后在「文件与存储」查看 `target/rustbuild/windows/dist/windows-x64/<UTC批次>/`。可发布文件只有 `DroidPilot_X.Y.Z_x64-setup.exe`。`build-info.txt` 和 `SHA256SUMS` 是本地记录。GitHub 只用于推送源码和版本标签。
 
-本机使用 `$HOME/.codex/skills/clm-release/scripts/clm-release.mjs`。上传和查重使用当前 Windows 用户的 DPAPI 凭据或环境变量 `CLM_RELEASE_TOKEN`，凭据只在发布端使用。
+## CLM 发布中心
 
-先运行只读预检，确认版本、构建号、安装程序和已有记录。
+RustBuild 的「发布中心」指向 CLM。DroidPilot 使用项目自管打包和三段式更新目标 `droidpilot/windows-x64/stable`。发布脚本从成功任务的日志和中心文件列表定位安装包，复核 SHA-256 和包内版本，再通过 `$HOME/.codex/skills/clm-release/scripts/clm-release.mjs` 调用发布中心。上传和查重使用当前 Windows 用户的 DPAPI 凭据或环境变量 `CLM_RELEASE_TOKEN`，凭据只在发布端使用。
+
+先用刚才的任务编号进行只读预检，确认版本、构建号、安装程序和已有记录。
 
 ```powershell
-pnpm release:upload -Tag v2.0.6 -DryRun
+$jobId = Read-Host 'RustBuild 任务编号'
+pnpm release:upload -Tag v2.0.7 -JobId $jobId -DryRun
 ```
 
 按本次目标选择下面的一条命令。两条命令都只上传一个安装程序，默认更新策略为可选。
 
 | 目标 | 命令 |
 | --- | --- |
-| 保存私有草稿 | `pnpm release:upload -Tag v2.0.6` |
-| 上传并立即公开为当前版 | `pnpm release:publish -Tag v2.0.6` |
+| 保存私有草稿 | `pnpm release:upload -Tag v2.0.7 -JobId $jobId` |
+| 上传并立即公开为当前版 | `pnpm release:publish -Tag v2.0.7 -JobId $jobId` |
 
 已有草稿请直接在 CLM 管理页发布。脚本在上传前查重，完成后复核服务端的发布状态、构建号、文件大小和 SHA-256。公开发布还会通过技能脚本检查 `latest` 和本版 `check`。发生超时、中断、重复或复核失败时，先在管理页核对记录，避免重复上传。
 
-手动运行 **Build Windows installer** 工作流可以在 Windows 运行器上构建并验证全新安装。工作流只保存构建产物，不对外发布。
+公开后，用上一个版本的实际版本号和构建号检查升级，确认返回本次文件的链接、大小和 SHA-256。重新下载并比对完整文件。使用当前版本查询应返回 `up_to_date`。

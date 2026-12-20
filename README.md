@@ -27,17 +27,17 @@ DroidPilot 的原生桌面版使用 Rust 和 GPUI。启动后进入设备管理�
 
 ### 运行和构建
 
-项目根目录使用 `cargo run --locked` 启动，使用 `cargo build --release --locked` 构建。Windows 可直接打开 `target/release/droidpilot-desktop.exe`。也可以用 `npm run dev` 和 `npm run build` 执行相同操作。原生版不需要安装前端依赖。
+开发调试可在项目根目录使用 `cargo run --locked` 启动原生版。Windows 和 Linux 的构建统一提交给 [RustBuild 构建中心](http://127.0.0.1:18773/)。GitHub 只保存源码和版本标签。
 
-正式版通过 CLM 提供一个 Windows x64 安装程序。在「关于」中检查更新，确认后下载，文件大小和 SHA-256 均匹配后才会安装。用 `pnpm release:prepare -Tag vX.Y.Z` 在 Windows 本地测试和打包。上传草稿与公开发布的步骤见 [在线更新与发布](docs/UPDATING.md)。
+正式版由 [CLM 发布中心](https://update.clm.show/) 提供一个 Windows x64 安装程序。在「关于」中检查更新，确认后下载，文件大小和 SHA-256 均匹配后才会安装。构建和发布步骤见[在线更新与发布](docs/UPDATING.md)。
 
 首次编译需要按 `rust-toolchain.toml` 安装 Rust，以及本机 C/C++ 构建工具。投屏使用内置 scrcpy 服务端和进程内的 OpenH264 解码，按各设备的屏幕分辨率采集，默认上限为 30 帧/秒。设备窗口随画面方向调整，缩放窗口时等比显示完整画面。
 
 | 系统 | 图形启动方式 | 构建环境 |
 | --- | --- | --- |
-| Windows | 双击 `droidpilot-desktop.exe`。ADB 在后台运行，终端显示在应用窗口内。 | MSVC 与 Windows SDK |
-| macOS | 在本机运行 `sh desktop/package-unix.sh`，解压 `target/packages` 中的包，在 Finder 打开 `DroidPilot.app`。 | Xcode 命令行工具 |
-| Linux | Debian / Ubuntu 在本机运行 `sh desktop/package-unix.sh`，安装生成的 `.deb`，从应用菜单打开 DroidPilot。其他发行版可运行原生可执行文件。 | Clang、CMake、pkg-config、Wayland、XKB、Fontconfig、Vulkan 等开发包。打包使用 dpkg-dev，完整依赖见 `.github/workflows/native-desktop.yml`。 |
+| Windows | 安装后打开 DroidPilot。ADB 在后台运行，终端显示在应用窗口内。 | MSVC 与 Windows SDK |
+| macOS | 在 Finder 打开 `DroidPilot.app`。当前 RustBuild 项目未配置此目标。 | Xcode 命令行工具 |
+| Linux | 在图形桌面运行 `droidpilot-desktop`。 | Clang、CMake、pkg-config、Wayland、XKB、Fontconfig、Vulkan 等开发包。 |
 
 Windows x64、Linux amd64 / arm64、macOS 的 Intel 与 Apple Silicon 构建使用内置 ADB。Linux arm64 的 ADB 来自 Ubuntu 24.04，安装 `.deb` 时 apt 会安装它需要的共享库。本机编译或测试 ARM64 版时可先运行 `sudo apt install adb` 拉取这些库。
 
@@ -47,9 +47,30 @@ Windows x64、Linux amd64 / arm64、macOS 的 Intel 与 Apple Silicon 构建使�
 
 USB 设备需要开启并授权 USB 调试。无线设备请先按 Android 的配对流程连接 ADB，管理页会显示当前 ADB 服务中的设备。
 
+### RustBuild 命令行
+
+在 Windows 上启动 RustBuild，将项目 `droidpilot` 登记到当前仓库根目录，选择 `staged` 驱动。可在网页选择目标，也可用 PowerShell 7.2 或更高版本运行[命令行入口](scripts/rustbuild.ps1)提交任务。脚本输出任务编号并等待构建结束。Linux 目标使用 WSL2 的 `RustBuild` 发行版和 `builder` 用户。两端均使用 `rust-toolchain.toml` 固定的 Rust 版本、rustfmt 和 Clippy。
+
+```powershell
+pwsh -NoProfile -File .\scripts\rustbuild.ps1
+pwsh -NoProfile -File .\scripts\rustbuild.ps1 -Target Windows -Action release
+pwsh -NoProfile -File .\scripts\rustbuild.ps1 -Target Linux -Action release
+```
+
+也可以用 `pnpm rustbuild -Target Windows -Action test` 传入相同参数。默认执行 Windows 的 `check`，检查格式并将 Clippy 警告视为错误。`test` 追加工作区测试，`release` 再编译并导出产物。Windows 的 `release` 还会执行独立桌面回归、打包和安装程序校验，需要先安装[打包依赖](docs/UPDATING.md)。
+
+脚本调用 RustBuild 的 `scripts/build.ps1`，以根目录的 `Cargo.lock` 构建设备库、更新库和 GPUI 桌面程序。它从当前工作区复制原生源码、共享资源和目标平台的 ADB，包含尚未提交的改动。新增编译期资源时请同步更新脚本的输入清单。每个平台的副本和缓存独立，经典版的 `dist/` 和本地发布密钥不参与同步。
+
+构建成功后在「文件与存储」查看本次批次。每批包含本地构建记录 `build-info.txt` 和 `SHA256SUMS`，Linux 另有 ELF 依赖报告。只有 Windows 安装程序进入正式发布通道。
+
+| 目标 | 构建产物 |
+| --- | --- |
+| Windows x64 | `target/rustbuild/windows/dist/windows-x64/<UTC批次>/DroidPilot_X.Y.Z_x64-setup.exe` |
+| Linux x64 | `target/rustbuild/linux/dist/linux-x64/<UTC批次>/droidpilot-desktop` |
+
 ### 验证
 
-Windows 测试可以在 Windows 本机或 GitHub Actions 的 Windows 运行器上执行。Linux 和 macOS 测试统一使用 GitHub Actions 上对应系统的原生运行器。所有平台的测试均不使用 WSL。
+日常回归通过 RustBuild 的 Windows 或 Linux `test` 任务执行。下列用例用于单独调试窗口或设备行为。
 
 如果在使用电脑的同时运行 `native_terminal_colors` 或 `native_pin_and_tray_restore`，可先设置 `$env:DROIDPILOT_TEST_PRIVATE_DESKTOP='1'`，让测试窗口在独立桌面运行，避免键盘输入进入测试终端。独立桌面通过菜单命令验证恢复流程，托盘图标的实际显示和点击需在普通桌面验证。
 
@@ -57,7 +78,7 @@ Windows 测试可以在 Windows 本机或 GitHub Actions 的 Windows 运行器�
 
 Windows 上可用同一组序列号执行 `cargo test -p droidpilot-desktop --features window-tests --bin droidpilot-desktop live_device_display_fit -- --ignored --test-threads=1 --nocapture`，通过设备原始截图核对采集尺寸，并验证首次开窗、宽窄窗口、触控边缘与多设备窗口隔离。
 
-在至少两台专用模拟器上设置 `DROIDPILOT_TEST_CLIPBOARD=1` 后，同一测试也会验证每台设备的多行 Unicode 文本往返。原生版的三系统构建和打包检查在 `.github/workflows/native-desktop.yml` 中。
+在至少两台专用模拟器上设置 `DROIDPILOT_TEST_CLIPBOARD=1` 后，同一测试也会验证每台设备的多行 Unicode 文本往返。
 
 `cargo test --locked -p droidpilot-desktop --features window-tests host_file_panel` 使用临时目录验证文件栏选择、重命名、双向传输按钮、删除确认和短提示。要实际验证电脑 → 设备 A → 设备 B → 电脑，请设置上述两个模拟器序列号，执行 `cargo test --locked -p droidpilot-desktop live_file_copy_between_device_windows -- --ignored`。测试会核对下载内容。
 
@@ -71,7 +92,7 @@ Windows 的双窗口回归使用两台可供测试的安卓模拟器，会在两
 
 ## 经典工具版
 
-Tauri 与 Vue 版本保留文件管理与预览、终端、录屏、APK 安装、命令历史和收藏。使用 `npm install`、`npm run tauri dev` 启动，或使用 `npm run tauri build` 构建。经典版和原生版共用设备发现、scrcpy 协议和 CLM 更新实现。开发时可用 `npm run build:win:exe` 本地打包经典版，CLM 稳定通道提供原生版安装程序。
+Tauri 与 Vue 版本保留文件管理与预览、终端、录屏、APK 安装、命令历史和收藏。可使用 `pnpm install --frozen-lockfile`、`pnpm tauri dev` 开发调试。经典版和原生版共用设备发现、scrcpy 协议和 CLM 更新实现。CLM 稳定通道只提供原生版安装程序。
 
 ### 经典版的并排工作区
 
