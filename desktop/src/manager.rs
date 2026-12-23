@@ -921,12 +921,9 @@ impl Manager {
                         .when(!update.notes.is_empty(), |card| {
                             card.child(div().child(update.notes.clone()))
                         })
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(theme.muted))
-                                .child("安装后将自动重启，请先结束录屏、文件传输和终端任务。"),
-                        ),
+                        .child(div().text_size(px(12.)).text_color(rgb(theme.muted)).child(
+                            "下载完成后将自动重启到新版，请先结束录屏、文件传输和终端任务。",
+                        )),
                 )
             })
     }
@@ -1114,7 +1111,7 @@ mod tests {
                 v.toasts.message(app).as_deref(),
                 Some("更新失败 · 安装程序 SHA-256 校验失败")
             );
-            assert_eq!(v.phase.label(), "重试安装");
+            assert_eq!(v.phase.label(), "重试更新");
         });
         updater.update(ui, |v, cx| {
             v.pending = Some(droidpilot_updater::Update::test_offer(true));

@@ -21,10 +21,10 @@ impl Phase {
         match self {
             Self::Idle => "检查更新".into(),
             Self::Checking => "检查中…".into(),
-            Self::Available => "下载并安装".into(),
-            Self::Failed => "重试安装".into(),
+            Self::Available => "更新并重启".into(),
+            Self::Failed => "重试更新".into(),
             Self::Downloading(percent) => format!("下载 {percent}%"),
-            Self::Installing => "安装中…".into(),
+            Self::Installing => "正在重启…".into(),
         }
     }
 

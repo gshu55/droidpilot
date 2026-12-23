@@ -7,7 +7,7 @@ fn checking_and_installing_are_exclusive_but_an_offer_needs_confirmation() {
     }
     assert!(!Phase::Idle.busy());
     assert!(!Phase::Available.busy());
-    assert_eq!(Phase::Available.label(), "下载并安装");
+    assert_eq!(Phase::Available.label(), "更新并重启");
 }
 
 #[cfg(feature = "window-tests")]

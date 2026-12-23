@@ -77,8 +77,10 @@ impl VerifiedPackage {
             use std::os::windows::process::CommandExt;
             command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         }
+        // NSIS /P still shows a progress window. /S installs silently and /R
+        // starts the installed binary only after the installer succeeds.
         command
-            .args(["/P", "/UPDATE", "/R", "/ARGS", super::RESTART_ARG])
+            .args(["/S", "/UPDATE", "/R", "/ARGS", super::RESTART_ARG])
             .spawn()
             .context("无法启动更新安装程序")?;
         Ok(())

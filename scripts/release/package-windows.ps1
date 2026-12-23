@@ -43,7 +43,7 @@ try {
     $installer = "DroidPilot_$($Tag.Substring(1))_x64-setup.exe"
     $OutputDirectory = Join-Path $Stage 'installer'
     New-Item -ItemType Directory -Path $OutputDirectory | Out-Null
-    Copy-Item -LiteralPath "$bundleRoot/bundle/nsis/$installer" -Destination $OutputDirectory
+    & "$PSScriptRoot/build-update-installer.ps1" -NsisDirectory "$bundleRoot/nsis/x64" -Output "$OutputDirectory/$installer"
     & "$PSScriptRoot/check-installer.ps1" -Tag $Tag -AssetDirectory $OutputDirectory -NativeExecutable $exe.FullName
     $env:DROIDPILOT_TEST_INSTALLER = (Resolve-Path -LiteralPath "$OutputDirectory/$installer").Path
     $env:DROIDPILOT_TEST_SHA256 = (Get-FileHash -LiteralPath $env:DROIDPILOT_TEST_INSTALLER -Algorithm SHA256).Hash.ToLowerInvariant()
