@@ -15,6 +15,7 @@ const DEVICE_ROW_HEIGHT: f32 = 84.;
 enum Page {
     #[default]
     Devices,
+    VirtualDevices,
     Terminal,
     Settings,
     About,
@@ -28,6 +29,7 @@ pub struct Manager {
     error: Option<String>,
     page: Page,
     settings: Option<Entity<Settings>>,
+    android: Option<Entity<crate::android::AndroidManager>>,
     choosing_target: bool,
     target: Option<String>,
     terminals: HashMap<Option<String>, Entity<Terminal>>,
@@ -76,11 +78,34 @@ impl Manager {
         cx.notify();
     }
 
+    pub(crate) fn open_android(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.android.is_none() {
+            let android =
+                cx.new(|cx| crate::android::AndroidManager::new(w, self.toasts.clone(), cx));
+            cx.subscribe(&android, |v, _, _: &crate::android::Back, cx| {
+                v.page = Page::Devices;
+                cx.notify();
+            })
+            .detach();
+            self.android = Some(android);
+        }
+        self.choosing_target = false;
+        self.page = Page::VirtualDevices;
+        cx.notify();
+    }
+
+    #[cfg(all(test, feature = "window-tests", target_os = "windows"))]
+    pub(crate) fn android_view(&self) -> Entity<crate::android::AndroidManager> {
+        self.android.as_ref().unwrap().clone()
+    }
+
     fn navigation(&self, page: Page, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = Palette::get(cx);
-        let active = self.page == page;
+        let active =
+            self.page == page || (page == Page::Devices && self.page == Page::VirtualDevices);
         let (id, label, symbol) = match page {
             Page::Devices => ("main-manager", "设备管理", Icon::Devices),
+            Page::VirtualDevices => ("main-avds", "虚拟设备", Icon::Phone),
             Page::Terminal => ("main-terminal", "终端", Icon::Terminal),
             Page::Settings => ("main-settings", "设置", Icon::Settings),
             Page::About => ("main-about", "关于", Icon::Info),
@@ -89,6 +114,7 @@ impl Manager {
             move |v, _, w, cx| match page {
                 Page::Terminal => v.open_terminal(v.target.clone(), w, cx),
                 Page::Settings => v.open_settings(w, cx),
+                Page::VirtualDevices => v.open_android(w, cx),
                 Page::Devices | Page::About => {
                     v.page = page;
                     v.choosing_target = false;
@@ -142,6 +168,7 @@ impl Manager {
             error: None,
             page: Page::Devices,
             settings: None,
+            android: None,
             choosing_target: false,
             target: None,
             terminals: HashMap::new(),
@@ -524,6 +551,14 @@ impl Manager {
                     .child(self.settings.as_ref().unwrap().clone()),
             );
         }
+        if self.page == Page::VirtualDevices {
+            return root.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.android.as_ref().unwrap().clone()),
+            );
+        }
         if self.page == Page::Terminal {
             let choices = std::iter::once((None, "本机".to_owned())).chain(
                 self.devices
@@ -644,6 +679,11 @@ impl Manager {
                         .flex()
                         .items_center()
                         .gap(px(8.))
+                        .child(
+                            button(theme, "virtual-devices", "虚拟设备", Icon::Phone, false)
+                                .debug_selector(|| "virtual-devices".into())
+                                .on_click(cx.listener(|v, _, w, cx| v.open_android(w, cx))),
+                        )
                         .when(multiple_unopened, |row| {
                             row.child(
                                 button(theme, "open-all", "全部打开", Icon::Devices, true)
@@ -998,6 +1038,46 @@ mod tests {
             assert!(ui.debug_bounds("notice-area").is_none());
             assert_eq!(ui.debug_bounds("receive-folder"), Some(folder));
         }
+    }
+
+    #[gpui::test]
+    fn android_notices_share_the_window_corner_across_tabs(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        cx.update(|app| {
+            crate::initialize_at(app, Default::default(), temp.path().join("prefs.json"));
+            app.global_mut::<crate::Desktop>().preferences.android =
+                droidpilot_device::android::Settings {
+                    tool_dir: temp.path().join("cli"),
+                    sdk_dir: temp.path().join("sdk"),
+                    data_dir: temp.path().join("data"),
+                    custom_images: Vec::new(),
+                };
+        });
+        let (_, ui) = cx.add_window_view(|_, cx| Manager::empty(cx));
+        ui.simulate_resize(gpui::size(px(960.), px(740.)));
+        click(ui, "virtual-devices");
+        let field = ui.debug_bounds("android-path-0").unwrap();
+        click(ui, "保存目录");
+        ui.update(|w, app| w.draw(app).clear(app));
+        assert_eq!(ui.debug_bounds("android-path-0"), Some(field));
+        let corner = point(px(948.), px(728.));
+        assert_eq!(
+            ui.debug_bounds("notice-area").unwrap().bottom_right(),
+            corner
+        );
+        click(ui, "android-new");
+        assert_eq!(
+            ui.debug_bounds("notice-area").unwrap().bottom_right(),
+            corner
+        );
+        click(ui, "main-settings");
+        assert_eq!(
+            ui.debug_bounds("notice-area").unwrap().bottom_right(),
+            corner
+        );
+        click(ui, "dismiss-notice");
+        ui.update(|w, app| w.draw(app).clear(app));
+        assert!(ui.debug_bounds("notice-area").is_none());
     }
 
     #[gpui::test]

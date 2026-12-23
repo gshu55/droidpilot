@@ -545,7 +545,7 @@ use gestures::gesture_windows;
 
 // Developers can isolate shell input while using the PC. The dedicated Windows
 // runner keeps its normal desktop so the real Explorer tray can be exercised.
-fn use_test_desktop() {
+pub(crate) fn use_test_desktop() {
     use std::ptr::null;
     use windows_sys::Win32::{
         Foundation::GENERIC_ALL,

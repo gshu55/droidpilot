@@ -14,6 +14,7 @@ use std::{
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub android: droidpilot_device::android::Settings,
     pub computer: PathBuf,
     pub mode: crate::style::Mode,
     pub accent: u32,
@@ -24,6 +25,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            android: Default::default(),
             computer: dirs::download_dir()
                 .or_else(dirs::home_dir)
                 .unwrap_or_else(std::env::temp_dir),

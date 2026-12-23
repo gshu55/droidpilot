@@ -859,7 +859,7 @@ dependencies = [
 
 [[package]]
 name = "droidpilot"
-version = "2.0.7"
+version = "2.0.8"
 dependencies = [
  "base64 0.22.1",
  "droidpilot-device",
@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "droidpilot-device"
-version = "2.0.7"
+version = "2.0.8"
 dependencies = [
  "dirs",
  "portable-pty",
@@ -892,7 +892,7 @@ dependencies = [
 
 [[package]]
 name = "droidpilot-updater"
-version = "2.0.7"
+version = "2.0.8"
 dependencies = [
  "anyhow",
  "dirs",

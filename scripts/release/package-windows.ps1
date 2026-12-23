@@ -28,7 +28,7 @@ try {
     $env:CARGO_BUILD_TARGET = 'x86_64-pc-windows-msvc'
     $env:DROIDPILOT_TEST_PRIVATE_DESKTOP = '1'
     $tests = @('test', '--manifest-path', "$project/Cargo.toml", '--locked')
-    foreach ($test in @('embedded_terminal_has_no_visible_console', 'native_pin_and_tray_restore', 'native_terminal_colors')) {
+    foreach ($test in @('embedded_terminal_has_no_visible_console', 'native_pin_and_tray_restore', 'native_terminal_colors', 'native_android_manager')) {
         Invoke-Checked cargo ($tests + @('-p', 'droidpilot-desktop', '--features', 'window-tests', '--bin', 'droidpilot-desktop', $test, '--', '--ignored', '--test-threads=1'))
     }
 

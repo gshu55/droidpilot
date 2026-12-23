@@ -5,6 +5,7 @@ use std::{
     sync::OnceLock,
 };
 
+pub mod android;
 pub mod host_files;
 pub mod host_shell;
 pub mod scrcpy;

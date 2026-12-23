@@ -7,7 +7,7 @@ Windows x64 的正式更新使用 [CLM 发布中心](https://update.clm.show/)�
 在「关于」中点击「检查更新」。客户端使用 HTTPS 请求以下公开接口，带上当前版本和构建号，无需发布凭据。
 
 ```http
-GET /api/v1/check/droidpilot/windows-x64/stable?version=2.0.6&build=1
+GET /api/v1/check/droidpilot/windows-x64/stable?version=2.0.7&build=1
 Host: update.clm.show
 ```
 
@@ -27,7 +27,7 @@ Host: update.clm.show
 4. 在中心选择 DroidPilot → Windows → 构建，或在仓库根目录运行以下命令提交同一任务。命令中的标签须与项目版本一致。
 
 ```powershell
-pnpm release:prepare -Tag v2.0.7
+pnpm release:prepare -Tag v2.0.8
 ```
 
 记录任务编号。构建中心检查格式、Clippy 和工作区测试，编译原生程序，在独立桌面执行窗口回归。打包脚本用 Tauri 将本次 GPUI 程序封装成 NSIS 安装包，解出主程序，核对产品名、版本、构建号和程序摘要，再用客户端校验安装包。打包不会上传文件。
@@ -42,15 +42,15 @@ RustBuild 的「发布中心」指向 CLM。DroidPilot 使用项目自管打包�
 
 ```powershell
 $jobId = Read-Host 'RustBuild 任务编号'
-pnpm release:upload -Tag v2.0.7 -JobId $jobId -DryRun
+pnpm release:upload -Tag v2.0.8 -JobId $jobId -DryRun
 ```
 
 按本次目标选择下面的一条命令。两条命令都只上传一个安装程序，默认更新策略为可选。
 
 | 目标 | 命令 |
 | --- | --- |
-| 保存私有草稿 | `pnpm release:upload -Tag v2.0.7 -JobId $jobId` |
-| 上传并立即公开为当前版 | `pnpm release:publish -Tag v2.0.7 -JobId $jobId` |
+| 保存私有草稿 | `pnpm release:upload -Tag v2.0.8 -JobId $jobId` |
+| 上传并立即公开为当前版 | `pnpm release:publish -Tag v2.0.8 -JobId $jobId` |
 
 已有草稿请直接在 CLM 管理页发布。脚本在上传前查重，完成后复核服务端的发布状态、构建号、文件大小和 SHA-256。公开发布还会通过技能脚本检查 `latest` 和本版 `check`。发生超时、中断、重复或复核失败时，先在管理页核对记录，避免重复上传。
 
